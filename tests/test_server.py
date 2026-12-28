@@ -15,7 +15,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await self.client.close()
  async def socket(self,kind,room,name):
   s=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(s)
-  await s.send_json({'t':kind,'room':room,'name':name,'v':2});return s
+  await s.send_json({'t':kind,'room':room,'name':name,'v':3});return s
  async def message(self,s,kind):
   for _ in range(10):
    m=await s.receive(timeout=2)
@@ -57,7 +57,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   old=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(old)
   await old.send_json({'t':'create','room':'e'*64,'name':'old'})
   self.assertIn('Refresh',(await self.message(old,'error'))['message'])
-  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'1.1.0')
+  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'1.2.0')
   r=await self.client.get('/');self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
   self.assertEqual(r.headers['Cache-Control'],'no-store')
 

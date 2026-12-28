@@ -89,7 +89,7 @@ async def websocket(request):
         except ValueError: return ws
         if not isinstance(data,dict): return ws
         kind=data.get("t"); rid=data.get("room")
-        if data.get("v") != 2:
+        if data.get("v") != 3:
             await send(ws,{"t":"error","message":"New DropBridge version available. Refresh this page."});return ws
         if not isinstance(rid,str) or not ROOM_RE.fullmatch(rid) or kind not in {"create","join"}:
             await send(ws,{"t":"error","message":"Invalid room"});return ws
@@ -181,7 +181,7 @@ async def security(request, handler):
     return response
 
 async def index(request): return web.FileResponse(ROOT/"index.html")
-async def health(request): return web.json_response({"ok":True,"version":"1.1.0","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":"1.2.0","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":10*1024*1024})
 def make_app():
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)

@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomId,roomFromSecret,keyMaterial,makeIdentity,proof,peerKey,pack,unpack,b64ToBytes,bytesToB64} from '../web/crypto.js';
+test('private invite, pairwise ECDH, authenticated ciphertext',async()=>{
+ const code=randomId(),room=await roomFromSecret(code),material=await keyMaterial(code);
+ assert.equal(code.length,22);assert.equal(room.length,64);
+ const a=await makeIdentity(),b=await makeIdentity(),c=await makeIdentity();
+ const pa=await proof(material.hmac,room,'a',a.pub),pb=await proof(material.hmac,room,'b',b.pub);
+ const ka=await peerKey(a,material,room,'a','b',b.pub,pb),kb=await peerKey(b,material,room,'b','a',a.pub,pa);
+ const payload={t:'text',text:'secret game invite',id:randomId()};
+ const envelope=await pack(ka,room,'a','b',payload);
+ assert.notEqual(envelope,await pack(ka,room,'a','b',payload));
+ assert.deepEqual(await unpack(kb,room,'a','b',envelope),payload);
+ await assert.rejects(unpack(kb,room,'b','a',envelope));
+ const bad=b64ToBytes(envelope);bad[bad.length-1]^=1;
+ await await assert.rejects(unpack(kb,room,'a','b',bytesToB64(bad)));
+ await assert.rejects(peerKey(a,material,room,'a','b',c.pub,pb));
+ const pc=await proof(material.hmac,room,'c',c.pub);
+ const kc=await peerKey(a,material,room,'a','c',c.pub,pc);
+ await assert.rejects(unpack(kc,room,'a','b',envelope));
+ await assert.rejects(roomFromSecret('short'));
+});

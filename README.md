@@ -1,0 +1,56 @@
+# DropBridge 🔗
+
+Private cross-device sharing without creating an account. **V1 web app** — a shared protocol foundation for future Android and Windows clients.
+
+## What works in V1
+
+- Calm light and dark themes, switchable from the header; your selection is saved locally in that browser.
+- Temporary invite-only room with a local QR image, deep link and 128-bit pairing code. The host approves or denies each device. Up to 8 devices including host.
+- Send plain text or HTTP(S) links to selected recipients or all connected devices; copy a received item or explicitly open a link. No automatic clipboard monitoring.
+- Drag/drop or choose up to 20 files at a time. Receivers must accept before chunks are sent. Progress, cancellation, byte-exact save, and explicit download.
+- WebRTC reliable data channels when available; encrypted WebSocket relay fallback. The current transfer limits are 256 MiB per direct file, 10 MiB per relay file and 256 MiB of received file data in a browser's memory. Saved files remain reserved until discarded or the room ends.
+- Browser-to-browser ECDH P-256 authenticated with the invite secret, HKDF-SHA-256 pairwise keys, AES-256-GCM per message with fresh random IVs and sender/recipient binding. The secret is kept in the invitation URL fragment and removed from the address bar when read. The server sees participant names, room hash, IP/connection metadata, WebRTC signaling and ciphertext, not file contents.
+- No cloud file inbox, accounts, database or persistent upload storage. Host departure ends the room. Connections must remain active; reconnect requires joining again. A room has a maximum 8-hour lifetime, an unapproved request expires after 2 minutes, and a file offer expires after 2 minutes.
+
+**Security caveat:** this is an early open-source implementation, not an independently audited messenger. Trust the website operator who serves the JavaScript and the people you approve. A party with the invitation secret can request access; do not post it publicly or send sensitive credentials. Opening files/links is your choice; verify unexpected content. The configurable STUN service (default Google public STUN) sees connection metadata/IP addresses. Set `STUN_URL=` to disable that external service when appropriate. Relay is deliberately bounded (default 60 MiB/min of encoded data per sender, not a paid traffic guarantee); direct speed depends on network and device. Cross-network connectivity is not guaranteed by WebRTC: fallback uses the server's bandwidth. There is no background clipboard permission bypass or automatic link execution.
+
+## Run on Windows / local development
+
+Install Python 3.10+ if necessary, then unzip this project, open its folder and double-click `START-WINDOWS.bat` (or run the commands below).
+
+```bash
+python -m pip install -r requirements.txt
+python server.py
+```
+
+Open http://localhost:8766 in two browser tabs or windows. Join with the displayed invitation. On arbitrary LAN IPs, browsers require HTTPS for WebCrypto and the clipboard; use the hosted HTTPS version for real cross-device testing. Local HTTP localhost works for development only.
+
+## Deploy on Render
+
+1. Push this repository to GitHub (public or private according to your preference).
+2. In [Render Dashboard](https://dashboard.render.com/), select **New → Web Service**, connect the repository, select Docker and the Singapore region if available. The provided Dockerfile starts the server on the `PORT` environment variable. Choose the free tier if available and suitable; check its current limits.
+3. Health Check Path: `/health`. The default Dockerfile path is `./Dockerfile`; keep Root Directory empty. Deploy.
+4. Open the generated HTTPS URL. Open it on the host and scan the invitation on another device. Both devices require a reachable signaling server, even when direct data transfer works. Free hosting may pause or cap bandwidth. Do not expose a raw HTTP server publicly.
+
+## Tests
+
+```bash
+python tests/test_server.py
+node --test tests/crypto.test.mjs
+python -m pip install playwright
+python -m playwright install chromium
+python tests/test_browser.py
+```
+
+Use `DROPBRIDGE_RELAY_ONLY=1` for restricted test environments where no ICE candidates are available. `DROPBRIDGE_CHROMIUM` optionally points to a compatible Chromium executable. The browser suite tests three clients, approval, file integrity, broadcast and selected recipients, clipboard, guest removal and room teardown; full mode also requires actual WebRTC connectivity. CI separates full direct+relay from relay-only verification. Local tests are not a claim about physical mobile-device speeds or public-network reliability.
+
+## Roadmap (not implemented yet)
+
+- V1.x: harden and audit the protocol, large-file streaming to disk, reconnect/resumable transfers, transfer-speed meter, shorter safe pairing with a separate authenticated key exchange, TURN configuration where required.
+- V2: opt-in Windows tray app / clipboard sync and trusted device pairing, with explicit pause and sensitive-item exclusion.
+- V3: Android APK with Share menu, foreground clipboard actions and native downloads. Modern Android restricts background clipboard reads; no silent monitoring or accessibility workaround.
+- Later: optional self-hosted relay/TURN and configurable storage-free quotas.
+
+## License
+
+MIT. Local QR generator: Kazuhiko Arase, MIT (`web/vendor/LICENSE`). No external JavaScript/CDN is loaded.

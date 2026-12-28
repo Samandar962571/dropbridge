@@ -9,3 +9,12 @@
 - New binary direct data channel still needs V1.1 GitHub CI (default full direct + relay workflow); cloud sandbox does not gather usable ICE candidates. Do not merge if direct job fails.
 - Wire efficiency: V1 double Base64 grew file bytes by about 77.8% before framing. V1.1 binary relay frame uses 48 KiB chunks with 73 bytes overhead (about 0.15%). Sliding 32-direct / 24-relay chunk window, ack every 8; no guaranteed public-network speedup. The public relay budget and per-file cap remain enforced.
 - V1.1 uses protocol 2, requires clients to refresh when deployed. No APK, background clipboard, or offline/resume feature added.
+
+## V1.2 recovery and automatic route selection
+
+- V1.1 baseline GitHub PR #1 (merge dc9174c0729416da1647f6868d9c5c6eee021b73) passed the direct and relay workflow.
+- V1.2 route classification: nine Node tests overall, including seven WebRTC selected-pair test groups; host-host private/mDNS only, remote internet/TURN/unknown handled conservatively, mixed room label. No actual same-Wi-Fi claim from a device name.
+- Chromium relay test deliberately drops one binary frame at sequence 5 in a 4 MiB file: sender checks authenticated receiver prefix, resumes, receives byte-exact file, status shows recovered. Consent, revoke, decline, cancel, zero-byte, disk stream, and responsive layout tests pass as before.
+- The strict full browser CI also deliberately closes the direct channel mid-file and verifies recovery through a permitted route. This new direct-path regression must pass on GitHub before merging; local cloud Chromium does not expose usable RTC candidates.
+- Local host candidates are attempted first before STUN-assisted online negotiation. Actual LAN and WAN throughput is network/device dependent. No promise of zero freezes, continuous transfers after browser refresh, or unlimited server relay bandwidth.
+- V1.2 protocol version 3: refresh every participant after deployment. A deployment interrupts existing sessions and incomplete transfers.

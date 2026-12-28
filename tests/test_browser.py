@@ -1,5 +1,5 @@
 """Real Chromium regression. Default demands WebRTC direct; relay-only for restricted networks."""
-import os, subprocess, sys, time, urllib.request, hashlib
+import os, subprocess, sys, time, urllib.request, hashlib, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -16,6 +16,18 @@ def create_peer(browser,label,mobile=False,relay=False,disk=False):
  c=browser.new_context(viewport={'width':390 if mobile else 1240,'height':844 if mobile else 850},is_mobile=mobile,has_touch=mobile,permissions=['clipboard-read','clipboard-write'],accept_downloads=True)
  if relay:c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
  if mobile:c.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+ c.add_init_script('''(() => {
+ const patch=(proto,prefix)=>{const original=proto.send;proto.send=function(value){
+  const bytes=value instanceof ArrayBuffer?new Uint8Array(value):ArrayBuffer.isView(value)?new Uint8Array(value.buffer,value.byteOffset,value.byteLength):null;
+  if(bytes&&bytes.length>prefix+21&&bytes[prefix]===0xD2&&new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(prefix+17)===5){
+   if(window.dbCloseOne&&prefix===0){window.dbCloseOne=false;window.dbClosedTest=true;this.close();return}
+   if(window.dbDropOne){window.dbDropOne=false;window.dbDroppedTest=true;return}
+  }
+  return original.call(this,value)
+ }};
+ patch(WebSocket.prototype,24);
+ if(window.RTCDataChannel)patch(RTCDataChannel.prototype,0)
+ })()''')
  if disk:
   # Simulate the user's picker choice with a REAL browser OPFS writable file handle.
   # This verifies streaming writes, not the OS native file-picker dialog.
@@ -61,8 +73,9 @@ try:
   assert link.startswith(URL+'/#join=')
   _,b=create_peer(browser,'Phone',True,relay=RELAY_ONLY);join(h,b,'Phone',link)
   tab(b,'devices')
-  route='Encrypted relay ready' if RELAY_ONLY else 'Direct • encrypted'
+  route=re.compile('Encrypted relay ready') if RELAY_ONLY else re.compile('Local direct|Online direct|Direct route unverified|Direct • encrypted')
   h.get_by_text(route).wait_for(timeout=30000);b.get_by_text(route).wait_for(timeout=30000)
+  if RELAY_ONLY:assert h.locator('#state').inner_text()=='Online relay'
   print('QR approval and '+('relay-only' if RELAY_ONLY else 'real WebRTC direct'),flush=True)
   _,c=create_peer(browser,'Relay PC',relay=True,disk=True);join(h,c,'Relay PC',link)
   h.locator('#peer-list .peer').filter(has_text='Relay PC').get_by_text('Encrypted relay ready').wait_for(timeout=15000)
@@ -86,6 +99,19 @@ try:
   elapsed=time.monotonic()-start
   row(h,'large.bin').get_by_text('Delivered ✓',exact=False).wait_for()
   print(f'Binary file 4 MiB byte-exact, including browser acceptance/download: {elapsed:.2f}s',flush=True)
+  # Deliberately lose a binary chunk. No bytes are duplicated: receiver reports
+  # its authenticated contiguous prefix and sender resumes without new acceptance.
+  h.evaluate('window.dbDropOne=true')
+  choose_file(h,'recovery.bin',data);download_file(b,'recovery.bin',data)
+  assert h.evaluate('window.dbDroppedTest===true')
+  row(h,'recovery.bin').get_by_text('recovered',exact=False).wait_for(timeout=30000)
+  print('Dropped chunk: automatic prefix recovery, byte-exact file PASS',flush=True)
+  if not RELAY_ONLY:
+   h.evaluate('window.dbCloseOne=true')
+   choose_file(h,'link-failure.bin',data);download_file(b,'link-failure.bin',data)
+   assert h.evaluate('window.dbClosedTest===true')
+   row(h,'link-failure.bin').get_by_text('recovered',exact=False).wait_for(timeout=30000)
+   print('Direct channel closed mid-file: recovered via permitted route PASS',flush=True)
   # Consent is per sender, not blanket acceptance. First opt in, then auto-accept.
   choose_file(h,'trust.bin',b'private consent test');download_file(b,'trust.bin',b'private consent test','Always accept')
   choose_file(h,'automatic.bin',b'auto within room');download_file(b,'automatic.bin',b'auto within room',None)

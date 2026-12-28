@@ -1,16 +1,17 @@
 # DropBridge 🔗
 
-Private cross-device sharing without creating an account. **V1.1 web app** — a shared protocol foundation for future Android and Windows clients.
+Private cross-device sharing without creating an account. **V1.2 web app** — a shared protocol foundation for future Android and Windows clients.
 
-## What works in V1.1
+## What works in V1.2
 
 - Calm light and dark themes, switchable from the header; your selection is saved locally in that browser.
 - Temporary invite-only room with a local QR image, deep link and 128-bit pairing code. The host approves or denies each device. Up to 8 devices including host.
 - Send plain text or HTTP(S) links to selected recipients or all connected devices; copy a received item or explicitly open a link. No automatic clipboard monitoring.
 - Drag/drop or choose up to 20 files at a time. Receivers can accept once, or explicitly trust a specific verified device for the current room. Revoke trust in Devices. Auto-accept is off by default and never runs files or chooses an arbitrary disk path. Progress, speed, estimated time remaining, cancellation and explicit download.
-- WebRTC reliable data channels when available; encrypted WebSocket relay fallback. Binary AES-GCM chunks avoid the previous double Base64 encoding. A bounded sliding window sends multiple chunks while earlier acknowledgements return. Direct transfer supports up to 1 GiB if the receiving browser supports the File System Access save picker; large files stream directly to a user-chosen disk file. Otherwise the safe in-memory limits are 256 MiB on desktop and 128 MiB on mobile. Relay remains capped at 10 MiB per file. Completed in-memory files remain reserved until discarded, removed from the inbox, or the room ends. Even a trusted sender needs a manual save-picker choice for files beyond available memory.
+- Local-first WebRTC negotiation: try host candidates without a STUN server first, then configure STUN and renegotiate if that does not open a data channel. ICE selects the actual network path; local/direct/relay labels use selected candidate-pair statistics, not guesses based on a device name. Host-host private or mDNS addresses indicate a local network route, not proof of the same physical Wi-Fi access point. Different paths produce Mixed mode. An encrypted WebSocket relay remains available when P2P fails. Binary AES-GCM chunks avoid the previous double Base64 encoding. A bounded sliding window sends multiple chunks while earlier acknowledgements return. Direct transfer supports up to 1 GiB if the receiving browser supports the File System Access save picker; large files stream directly to a user-chosen disk file. Otherwise the safe in-memory limits are 256 MiB on desktop and 128 MiB on mobile. Relay remains capped at 10 MiB per file. Completed in-memory files remain reserved until discarded, removed from the inbox, or the room ends. Even a trusted sender needs a manual save-picker choice for files beyond available memory.
 - Browser-to-browser ECDH P-256 authenticated with the invite secret, HKDF-SHA-256 pairwise keys, AES-256-GCM per message with fresh random IVs and sender/recipient binding. The secret is kept in the invitation URL fragment and removed from the address bar when read. The server sees participant names, room hash, IP/connection metadata, WebRTC signaling and ciphertext, not file contents.
 - Desktop: persistent right-side transfers dashboard (split-window sends/devices tabs), mobile: dedicated Devices / Send / Transfers tabs. Incoming offers open the inbox.
+- Stalled transfers show waiting/connection recovery state. A verified receiver reports its contiguous accepted chunk position, and the sender retransmits only the missing suffix (bounded retries, no duplicate writes). If a direct link drops, the app can reconnect or fall back to relay where the file fits the relay limit; large files require reconnection to direct. If recovery fails, the sender gets a Retry file action. Recovery only works while both approved devices remain in the same room and browser sessions; refresh, room exit, server restart, or long disconnection loses in-memory state. Disk writes are finalized only on full file completion.
 - No cloud file inbox, accounts, database or persistent server upload storage. Host departure ends the room. Connections must remain active; reconnect requires joining again. A room has a maximum 8-hour lifetime, an unapproved request expires after 2 minutes, and a file offer expires after 2 minutes.
 
 **Security caveat:** this is an early open-source implementation, not an independently audited messenger. Trust the website operator who serves the JavaScript and the people you approve. A party with the invitation secret can request access; do not post it publicly or send sensitive credentials. Opening files/links is your choice; verify unexpected content. The configurable STUN service (default Google public STUN) sees connection metadata/IP addresses. Set `STUN_URL=` to disable that external service when appropriate. Relay is deliberately bounded (default 60 MiB/min of encoded data per sender, not a paid traffic guarantee); direct speed depends on network and device. Cross-network connectivity is not guaranteed by WebRTC: fallback uses the server's bandwidth. There is no background clipboard permission bypass or automatic link execution.
@@ -37,7 +38,7 @@ Open http://localhost:8766 in two browser tabs or windows. Join with the display
 
 ```bash
 python tests/test_server.py
-node --test tests/crypto.test.mjs
+node --test tests/crypto.test.mjs tests/network.test.mjs
 python -m pip install playwright
 python -m playwright install chromium
 python tests/test_browser.py
@@ -47,14 +48,14 @@ Use `DROPBRIDGE_RELAY_ONLY=1` for restricted test environments where no ICE cand
 
 ## Roadmap (not implemented yet)
 
-- V1.x: further harden and audit the protocol, reconnect/resumable transfers, shorter safe pairing with a separate authenticated key exchange, TURN configuration where required.
+- V1.x: further harden and audit the protocol, persistent reconnect/resume across browser refresh and server restarts, shorter safe pairing with a separate authenticated key exchange, TURN configuration where required.
 - V2: opt-in Windows tray app / clipboard sync and trusted device pairing, with explicit pause and sensitive-item exclusion.
 - V3: Android APK with Share menu, foreground clipboard actions and native downloads. Modern Android restricts background clipboard reads; no silent monitoring or accessibility workaround.
 - Later: optional self-hosted relay/TURN and configurable storage-free quotas.
 
-## Updating from V1
+## Updating from V1 / V1.1
 
-V1.1 uses protocol version 2. After deploying, refresh all browser tabs and recreate rooms; older open pages cannot join new sessions. The review-branch publisher supplied with the V1.1 release refuses to overwrite a diverged main branch. Upload changes through a PR and wait for both CI jobs.
+V1.2 uses protocol version 3. After deploying, refresh all browser tabs and recreate rooms; older open pages cannot join new sessions. The review-branch publisher supplied with the V1.1 release refuses to overwrite a diverged main branch. Upload changes through a PR and wait for both CI jobs.
 
 ## License
 

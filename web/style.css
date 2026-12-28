@@ -295,3 +295,5 @@ footer { display:flex;justify-content:space-between;gap:12px;max-width:1040px;wi
   .room-grid[data-view="devices"] > .sharing,.room-grid[data-view="send"] > .connections { display:none; }
   .room-grid[data-view] .transfers { display:flex; }
 }
+
+.route-label.route-local{color:var(--accent);font-weight:650}.route-label.route-relay{color:var(--muted)}.route-label.route-direct{color:var(--text)}#room-description{overflow-wrap:anywhere}

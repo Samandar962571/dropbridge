@@ -52,7 +52,7 @@
       <button id="cancel-join" class="secondary">Cancel</button>
     </section>
     <section id="room" hidden>
-      <div class="room-heading"><div><h1>Private room</h1><p>Choose devices and send a file or message.</p></div><button id="leave" class="danger">Leave room</button></div>
+      <div class="room-heading"><div><h1 id="room-title">Private room</h1><p id="room-description">Choose devices and send a file or message.</p></div><button id="leave" class="danger">Leave room</button></div>
       <nav id="room-nav" class="room-nav" role="tablist" aria-label="Room sections" hidden>
         <button class="room-tab" id="tab-devices" type="button" role="tab" aria-controls="devices-panel" aria-selected="false"><span class="tab-symbol" aria-hidden="true">◫</span><span>Devices</span><span class="tab-counter" id="devices-count" hidden aria-hidden="true">0</span></button>
         <button class="room-tab" id="tab-send" type="button" role="tab" aria-controls="send-panel" aria-selected="true"><span class="tab-symbol" aria-hidden="true">↑</span><span>Send</span></button>
@@ -99,6 +99,6 @@
     </section>
     <div class="notice" id="notice" hidden role="status"></div>
   </main>
-  <footer><span>DropBridge <span class="muted">· V1.1</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
+  <footer><span>DropBridge <span class="muted">· V1.2</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
 </body>
 </html>

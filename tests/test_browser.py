@@ -165,8 +165,12 @@ try:
   if RELAY_ONLY and os.environ.get('DROPBRIDGE_SKIP_LARGE')!='1':
    select(h,'Phone')
    fifty=bytes(range(256))*(50*1024*1024//256)
-   choose_file(h,'relay-50mib.bin',fifty);download_file(b,'relay-50mib.bin',fifty)
-   row(h,'relay-50mib.bin').get_by_text('Delivered ✓',exact=False).wait_for()
+   import tempfile
+   with tempfile.TemporaryDirectory() as tmp:
+    upload=Path(tmp)/'relay-50mib.bin';upload.write_bytes(fifty)
+    tab(h,'send');h.locator('#files').set_input_files(str(upload));h.locator('#send-files').click()
+    download_file(b,'relay-50mib.bin',fifty)
+    row(h,'relay-50mib.bin').get_by_text('Delivered ✓',exact=False).wait_for()
    print('50 MiB exact relay file: PASS',flush=True)
 
   select(b,'Laptop');text_to(b,'Phone to laptop');h.get_by_text('Phone to laptop',exact=True).wait_for()

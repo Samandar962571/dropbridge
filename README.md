@@ -1,16 +1,17 @@
 # DropBridge 🔗
 
-Private cross-device sharing without creating an account. **V1 web app** — a shared protocol foundation for future Android and Windows clients.
+Private cross-device sharing without creating an account. **V1.1 web app** — a shared protocol foundation for future Android and Windows clients.
 
-## What works in V1
+## What works in V1.1
 
 - Calm light and dark themes, switchable from the header; your selection is saved locally in that browser.
 - Temporary invite-only room with a local QR image, deep link and 128-bit pairing code. The host approves or denies each device. Up to 8 devices including host.
 - Send plain text or HTTP(S) links to selected recipients or all connected devices; copy a received item or explicitly open a link. No automatic clipboard monitoring.
-- Drag/drop or choose up to 20 files at a time. Receivers must accept before chunks are sent. Progress, cancellation, byte-exact save, and explicit download.
-- WebRTC reliable data channels when available; encrypted WebSocket relay fallback. The current transfer limits are 256 MiB per direct file, 10 MiB per relay file and 256 MiB of received file data in a browser's memory. Saved files remain reserved until discarded or the room ends.
+- Drag/drop or choose up to 20 files at a time. Receivers can accept once, or explicitly trust a specific verified device for the current room. Revoke trust in Devices. Auto-accept is off by default and never runs files or chooses an arbitrary disk path. Progress, speed, estimated time remaining, cancellation and explicit download.
+- WebRTC reliable data channels when available; encrypted WebSocket relay fallback. Binary AES-GCM chunks avoid the previous double Base64 encoding. A bounded sliding window sends multiple chunks while earlier acknowledgements return. Direct transfer supports up to 1 GiB if the receiving browser supports the File System Access save picker; large files stream directly to a user-chosen disk file. Otherwise the safe in-memory limits are 256 MiB on desktop and 128 MiB on mobile. Relay remains capped at 10 MiB per file. Completed in-memory files remain reserved until discarded, removed from the inbox, or the room ends. Even a trusted sender needs a manual save-picker choice for files beyond available memory.
 - Browser-to-browser ECDH P-256 authenticated with the invite secret, HKDF-SHA-256 pairwise keys, AES-256-GCM per message with fresh random IVs and sender/recipient binding. The secret is kept in the invitation URL fragment and removed from the address bar when read. The server sees participant names, room hash, IP/connection metadata, WebRTC signaling and ciphertext, not file contents.
-- No cloud file inbox, accounts, database or persistent upload storage. Host departure ends the room. Connections must remain active; reconnect requires joining again. A room has a maximum 8-hour lifetime, an unapproved request expires after 2 minutes, and a file offer expires after 2 minutes.
+- Desktop: persistent right-side transfers dashboard (split-window sends/devices tabs), mobile: dedicated Devices / Send / Transfers tabs. Incoming offers open the inbox.
+- No cloud file inbox, accounts, database or persistent server upload storage. Host departure ends the room. Connections must remain active; reconnect requires joining again. A room has a maximum 8-hour lifetime, an unapproved request expires after 2 minutes, and a file offer expires after 2 minutes.
 
 **Security caveat:** this is an early open-source implementation, not an independently audited messenger. Trust the website operator who serves the JavaScript and the people you approve. A party with the invitation secret can request access; do not post it publicly or send sensitive credentials. Opening files/links is your choice; verify unexpected content. The configurable STUN service (default Google public STUN) sees connection metadata/IP addresses. Set `STUN_URL=` to disable that external service when appropriate. Relay is deliberately bounded (default 60 MiB/min of encoded data per sender, not a paid traffic guarantee); direct speed depends on network and device. Cross-network connectivity is not guaranteed by WebRTC: fallback uses the server's bandwidth. There is no background clipboard permission bypass or automatic link execution.
 
@@ -46,10 +47,14 @@ Use `DROPBRIDGE_RELAY_ONLY=1` for restricted test environments where no ICE cand
 
 ## Roadmap (not implemented yet)
 
-- V1.x: harden and audit the protocol, large-file streaming to disk, reconnect/resumable transfers, transfer-speed meter, shorter safe pairing with a separate authenticated key exchange, TURN configuration where required.
+- V1.x: further harden and audit the protocol, reconnect/resumable transfers, shorter safe pairing with a separate authenticated key exchange, TURN configuration where required.
 - V2: opt-in Windows tray app / clipboard sync and trusted device pairing, with explicit pause and sensitive-item exclusion.
 - V3: Android APK with Share menu, foreground clipboard actions and native downloads. Modern Android restricts background clipboard reads; no silent monitoring or accessibility workaround.
 - Later: optional self-hosted relay/TURN and configurable storage-free quotas.
+
+## Updating from V1
+
+V1.1 uses protocol version 2. After deploying, refresh all browser tabs and recreate rooms; older open pages cannot join new sessions. The review-branch publisher supplied with the V1.1 release refuses to overwrite a diverged main branch. Upload changes through a PR and wait for both CI jobs.
 
 ## License
 

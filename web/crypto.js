@@ -27,3 +27,27 @@ export async function unpack(key,room,from,to,encoded){
  const result=await crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(0,12),additionalData:aad(room,from,to)},key,raw.slice(12));
  return JSON.parse(dec.decode(result));
 }
+
+// Binary file payload. Control messages keep the existing authenticated JSON.
+// [0xD2 | transfer ID (16) | seq (4, big endian) | IV (12) | GCM ciphertext+tag]
+export const CHUNK_SIZE=48*1024;
+const CHUNK_HEADER=21, NONCE=12, CHUNK_TAG=16;
+function chunkAAD(room,from,to,header){
+ const context=utf8('DropBridge/chunk/v2|'+room+'|'+from+'|'+to+'|');
+ const bytes=new Uint8Array(context.length+header.length);bytes.set(context);bytes.set(header,context.length);return bytes;
+}
+export async function packChunk(key,room,from,to,id,seq,data){
+ const raw=b64ToBytes(id);
+ if(raw.length!==16||bytesToB64(raw)!==id||!Number.isInteger(seq)||seq<0||seq>0xffffffff||!(data instanceof Uint8Array)||data.length<1||data.length>CHUNK_SIZE)throw Error('Invalid chunk');
+ const header=new Uint8Array(CHUNK_HEADER);header[0]=0xD2;header.set(raw,1);new DataView(header.buffer).setUint32(17,seq);
+ const iv=crypto.getRandomValues(new Uint8Array(NONCE));
+ const cipher=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:chunkAAD(room,from,to,header)},key,data));
+ const wire=new Uint8Array(CHUNK_HEADER+NONCE+cipher.length);wire.set(header);wire.set(iv,CHUNK_HEADER);wire.set(cipher,CHUNK_HEADER+NONCE);return wire;
+}
+export async function unpackChunk(key,room,from,to,wire){
+ const bytes=wire instanceof Uint8Array?wire:new Uint8Array(wire);
+ if(bytes.length<CHUNK_HEADER+NONCE+CHUNK_TAG+1||bytes.length>CHUNK_HEADER+NONCE+CHUNK_TAG+CHUNK_SIZE||bytes[0]!==0xD2)throw Error('Invalid chunk frame');
+ const header=bytes.subarray(0,CHUNK_HEADER),id=bytesToB64(header.subarray(1,17)),seq=new DataView(header.buffer,header.byteOffset,header.byteLength).getUint32(17);
+ const data=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(CHUNK_HEADER,CHUNK_HEADER+NONCE),additionalData:chunkAAD(room,from,to,header)},key,bytes.subarray(CHUNK_HEADER+NONCE)));
+ return {id,seq,data};
+}

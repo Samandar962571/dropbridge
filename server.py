@@ -6,6 +6,9 @@ from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).parent / "web"
 ROOM_RE = re.compile(r"^[a-f0-9]{64}$")
+PEER_RE = re.compile(rb"^[a-f0-9]{24}$")
+BINARY_MIN = 24 + 21 + 12 + 16 + 1
+BINARY_MAX = 24 + 21 + 12 + 16 + 48 * 1024
 MAX_PEERS = 8
 MAX_MESSAGE = 96 * 1024
 ROOM_TTL = 3600 * 8
@@ -18,6 +21,11 @@ SOCKETS = set()
 
 def clean_name(val):
     return ''.join(ch for ch in str(val or "Device")[:32] if ch.isprintable()).strip() or "Device"
+
+async def send_binary(ws, payload):
+    if not ws.closed:
+        try: await asyncio.wait_for(ws.send_bytes(payload), timeout=8)
+        except (ConnectionError, RuntimeError, asyncio.TimeoutError): await ws.close()
 
 async def send(ws, msg):
     if not ws.closed:
@@ -50,7 +58,7 @@ async def expiry(app):
         await asyncio.sleep(10)
         now = time.monotonic()
         for room in list(ROOMS.values()):
-            if now - room["created"] > ROOM_TTL:
+            if now - room["created"] > ROOM_TTL and room["members"].get(room["host"]):
                 await room["members"][room["host"]]["ws"].close()
             for member in list(room["members"].values()):
                 if not member["approved"] and now-member["joined"] > PENDING_TTL:
@@ -81,6 +89,8 @@ async def websocket(request):
         except ValueError: return ws
         if not isinstance(data,dict): return ws
         kind=data.get("t"); rid=data.get("room")
+        if data.get("v") != 2:
+            await send(ws,{"t":"error","message":"New DropBridge version available. Refresh this page."});return ws
         if not isinstance(rid,str) or not ROOM_RE.fullmatch(rid) or kind not in {"create","join"}:
             await send(ws,{"t":"error","message":"Invalid room"});return ws
         pid=secrets.token_hex(12)
@@ -100,14 +110,29 @@ async def websocket(request):
             await send(ws,{"t":"pending","id":pid})
             await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"]})
         async for msg in ws:
-            if msg.type!=WSMsgType.TEXT: break
-            try: d=json.loads(msg.data)
-            except ValueError: break
-            if not isinstance(d,dict): break
             now=time.monotonic()
             while recent and recent[0]<now-1: recent.popleft()
             recent.append(now)
             if len(recent)>250: await send(ws,{"t":"error","message":"Message rate limit"});break
+            if msg.type==WSMsgType.BINARY:
+                # The server only routes ciphertext. The source ID is assigned here,
+                # not trusted from the client. Both peers must already be approved.
+                data=msg.data
+                if not member["approved"] or not BINARY_MIN <= len(data) <= BINARY_MAX or not PEER_RE.fullmatch(data[:24]) or data[24]!=0xD2: continue
+                target=data[:24].decode("ascii")
+                dest=room["members"].get(target)
+                if not dest or not dest["approved"] or target==pid: continue
+                n=len(data)
+                while relay and relay[0][0]<now-60: relay_total-=relay.popleft()[1]
+                if relay_total+n>RELAY_BYTES_PER_MINUTE:
+                    await send(ws,{"t":"limited","to":target});continue
+                relay.append((now,n));relay_total+=n
+                await send_binary(dest["ws"],pid.encode("ascii")+data[24:])
+                continue
+            if msg.type!=WSMsgType.TEXT: break
+            try: d=json.loads(msg.data)
+            except ValueError: break
+            if not isinstance(d,dict): break
             t=d.get("t")
             if t=="leave":
                 await remove(room,member)
@@ -156,7 +181,7 @@ async def security(request, handler):
     return response
 
 async def index(request): return web.FileResponse(ROOT/"index.html")
-async def health(request): return web.json_response({"ok":True,"version":"1.0.0","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":"1.1.0","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":10*1024*1024})
 def make_app():
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)

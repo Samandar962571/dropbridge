@@ -1,9 +1,11 @@
-# V1 pre-release verification
+# V1.1 pre-release verification
 
-- Python server integration: PASS (approval gate, unauthorized relay rejection, recipient-only routing, cross-room isolation, host removal, origin and health headers).
-- Node WebCrypto regression: PASS (matching pairwise keys, unique ciphertext, decrypt, tamper rejection, sender binding, wrong peer/key rejection).
-- Real Chromium mobile-size/desktop three-client relay-mode smoke: PASS (QR generation and invite link, host approval, broadcast, selected recipient only, clipboard copy, 512 KiB byte-exact file receive on both guest clients, zero-byte file, phone-to-PC text, host revocation and room close, no page errors).
-- Direct WebRTC negotiation exercised through offer and answer in the browser, but the cloud browser produced **zero ICE candidates** even in a standalone ICE-gathering test. Direct data channel did not open in this environment. Therefore actual P2P file transfer and public-network speed remain **unverified**. A full direct+relay browser CI job is included, alongside relay-only CI. Test this on actual Windows / Android networks after deployment.
-- The initial build does not include compiled Android APK or Windows tray application, persistent trust, resume, offline storage, or automatic clipboard sync. The Windows batch file starts the local web development server only.
-
-- Light/dark theme: PASS on desktop and mobile-size Chromium, persisted across refresh, toggled during an active room and completed file and clipboard tests afterward.
+- V1 baseline: published at commit 43d88487a079894a2bd1764c1c682521dbce8592, CI direct + relay passed, and user demonstrated local direct delivery in Chrome/Brave/Edge. Hosted version 1.0.0 has working signaling and targeted relay.
+- V1.1 server tests: PASS (room approval, same-room routing of binary and text frames, cross-room and pending-device isolation, protocol version guard, remove and leave, origin and health).
+- WebCrypto tests: PASS (authenticated control and binary file frames; exact bytes, tamper and sender-binding rejection, chunk size cap).
+- Real Chromium forced-relay browser regression: PASS (4 MiB byte-exact file reached receiver, 48 KiB binary framing, sliding acknowledgements, zero bytes, consent/auto-accept/revoke/decline, targeted text, theme, mobile/desktop layout). Local 4 MiB file measured about 1.4 sec including click and download; this is NOT a hosted or physical device speed claim.
+- Direct-to-disk path: tested by substituting an actual browser OPFS file handle for the native save-picker destination. The 4 MiB file was streamed through FileSystemWritableFileStream and verified by SHA-256. Native OS dialog and full 1 GiB end-to-end transfer remain unverified. The destination's supported limit is negotiated and enforced.
+- Responsive layout: PASS at 1280/900/390/320px, persistent desktop right-side dashboard, mobile tabs, file offers and trust revocation.
+- New binary direct data channel still needs V1.1 GitHub CI (default full direct + relay workflow); cloud sandbox does not gather usable ICE candidates. Do not merge if direct job fails.
+- Wire efficiency: V1 double Base64 grew file bytes by about 77.8% before framing. V1.1 binary relay frame uses 48 KiB chunks with 73 bytes overhead (about 0.15%). Sliding 32-direct / 24-relay chunk window, ack every 8; no guaranteed public-network speedup. The public relay budget and per-file cap remain enforced.
+- V1.1 uses protocol 2, requires clients to refresh when deployed. No APK, background clipboard, or offline/resume feature added.

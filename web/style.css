@@ -195,3 +195,103 @@ footer { display:flex;justify-content:space-between;gap:12px;max-width:1040px;wi
 .icon-sun { display:none; }
 :root[data-theme="dark"] .icon-moon { display:none; }
 :root[data-theme="dark"] .icon-sun { display:block; }
+
+/* V1.1 room workspace: an independent transfer dashboard, not a long page. */
+.room-nav { display:none; }
+.in-room main { max-width:1420px; }
+.in-room .header-inner,.in-room footer { max-width:1420px; }
+.room-grid { min-width:0; grid-template-columns:minmax(205px,.77fr) minmax(320px,1.23fr) minmax(300px,1.05fr); gap:14px; align-items:start; }
+.room-grid > .card { min-width:0; padding:18px; }
+.room-heading { padding:20px 0 16px; }
+.room-grid .transfers { margin-top:0; position:sticky; top:16px; display:flex; flex-direction:column; max-height:calc(100vh - 32px); max-height:calc(100dvh - 32px); }
+.transfer-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px; margin-bottom:8px; }
+.transfer-heading h2 { margin:0; }
+.transfer-heading small { white-space:nowrap; }
+#transfers { min-height:0; overflow-y:auto; scrollbar-width:thin; overscroll-behavior:contain; padding-inline-end:2px; }
+.transfer h3 { line-height:1.4; }
+.transfer > div { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.transfer button { margin:0; padding:8px 10px; font-size:13px; min-height:36px; max-width:100%; overflow-wrap:anywhere; }
+.transfer a { padding:4px 0; min-width:0; }
+.transfer progress { display:block; margin-top:8px; min-height:6px; }
+.transfer .speed,.transfer .eta,.transfer .transfer-stats { font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); }
+.room-grid .connections h2 { margin-bottom:8px; }
+.room-grid .peer { gap:8px; flex-wrap:wrap; padding:10px 0; }
+.room-grid .peer-info { min-width:68px; }
+.room-grid .peer button { margin-left:auto; max-width:100%; }
+.room-grid hr,.room-grid .section-divider { margin:14px 0; }
+.room-grid .avatar { width:32px; height:32px; flex-basis:32px; }
+.room-grid .request > button { margin:2px 2px 2px 0; padding:8px 10px; font-size:13px; min-height:36px; }
+.inbox-count,.tab-counter { font-size:11px; min-width:19px; border-radius:100px; background:var(--accent); color:var(--paper); padding:1px 6px; text-align:center; font-variant-numeric:tabular-nums; }
+#inbox-jump { display:flex; gap:5px; align-items:center; white-space:nowrap; }
+#notice { z-index:60; }
+@media (min-width:800px) and (max-width:1149px) {
+  .room-grid { grid-template-columns:minmax(0,1.45fr) minmax(270px,1fr); grid-template-areas:"devices transfers" "send transfers"; }
+  .room-grid .connections { grid-area:devices; }
+  .room-grid .sharing { grid-area:send; }
+  .room-grid .transfers { grid-area:transfers; }
+  /* Keep the common host invite controls reachable in a split window. */
+  .room-grid .invite-wrap { display:grid; grid-template-columns:108px minmax(0,1fr); align-items:center; text-align:left; gap:5px 12px; }
+  .room-grid #qr { width:108px;height:108px; grid-row:1 / span 3; }
+  .room-grid .invite-wrap>p:not(.pair-code) { grid-column:2; margin:0; font-size:12px; }
+  .room-grid .invite-wrap>.secondary { grid-column:2; min-height:34px; padding:6px; font-size:13px; }
+  .room-grid .invite-wrap .code-actions { grid-column:2; justify-content:flex-start; gap:0; }
+  .room-grid .invite-wrap .pair-code,.room-grid .invite-wrap>small { grid-column:1 / -1; }
+}
+@media(max-width:799px) {
+  .in-room header { position:sticky; top:0; z-index:30; }
+  .in-room .header-inner { padding:10px 12px; min-height:54px; gap:6px; }
+  .in-room .brand { gap:6px; font-size:16px; white-space:nowrap; }
+  .in-room .logo { width:26px; height:26px; font-size:21px; }
+  .in-room .status { font-size:11px; gap:5px; }
+  .in-room #inbox-jump { padding:3px; font-size:12px; min-height:32px; }
+  .in-room #theme-label { display:none; }
+  .in-room .theme-toggle { min-width:34px; min-height:34px; justify-content:center; padding:5px; }
+  .in-room main { padding:0 12px 24px; }
+  .in-room .room-heading { padding:15px 0 12px; gap:8px; }
+  .in-room .room-heading h1 { font-size:20px; }
+  .in-room .room-heading p { font-size:12px; }
+  .in-room .room-heading button { padding:8px 10px; font-size:13px; }
+  .room-nav:not([hidden]) { display:grid; grid-template-columns:1fr 1fr 1fr; position:sticky; top:54px; z-index:25; background:var(--paper); border:1px solid var(--line); border-radius:9px; padding:4px; gap:4px; margin:0 0 12px; }
+  .room-tab { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:4px; font-size:13px; min-height:40px; padding:8px 4px; color:var(--muted); background:transparent; font-weight:600; border:1px solid transparent; }
+  .room-tab[aria-selected="true"] { color:var(--accent); background:var(--soft); border-color:var(--line); }
+  .tab-symbol { font-size:16px; line-height:1; }
+  .room-grid { display:grid;grid-template-columns:minmax(0,1fr); gap:12px; }
+  .room-grid > .card { padding:15px; }
+  .room-grid .transfers { position:static; max-height:none; }
+  #transfers { overflow:visible; padding:0; }
+  .room-grid[data-view="devices"] > :not(.connections),
+  .room-grid[data-view="send"] > :not(.sharing),
+  .room-grid[data-view="transfers"] > :not(.transfers) { display:none; }
+  .room-grid textarea { min-height:84px; font-size:16px; }
+  .room-grid .actions > button { font-size:14px; min-height:44px; padding:9px 10px; }
+  .room-grid .actions button:last-child { min-width:96px; }
+  .room-grid .dropzone { padding:13px; }
+  .room-grid .dropzone b { font-size:13px; }
+  .room-grid .transfer button { min-height:42px; }
+  .room-grid .transfer { padding:14px 0; }
+  .room-grid .recipient { min-height:40px; padding:8px; }
+  .room-grid .recipient input { width:18px; height:18px; }
+  .room-grid .invite-wrap .secondary { min-height:44px; }
+  .room-grid .invite-wrap #qr { width:170px; height:170px; }
+  .room-grid #send-files { min-height:44px; }
+  .transfer-heading small { font-size:11px; }
+  #notice { bottom:calc(12px + env(safe-area-inset-bottom,0px)); }
+  .in-room footer { padding:12px; }
+}
+@media(max-width:365px) {
+  .in-room .status { display:none; }
+  .in-room #inbox-jump { margin-left:auto; }
+  .room-tab { font-size:12px; }
+}
+
+/* Split-screen laptop: a two-tab composer on the left, always-visible inbox on the right. */
+@media(min-width:800px) and (max-width:1149px) {
+  .room-nav:not([hidden]) { display:grid; grid-template-columns:1fr 1fr; width:calc(59.184% - 8px); margin:0 0 10px; padding:4px; gap:4px; background:var(--paper); border:1px solid var(--line); border-radius:8px; }
+  .room-nav #tab-transfers { display:none; }
+  .room-tab { display:flex; align-items:center; justify-content:center; gap:6px; font-size:13px; min-height:36px; padding:6px; color:var(--muted); background:transparent; font-weight:600; border:1px solid transparent; }
+  .room-tab[aria-selected="true"] { color:var(--accent); background:var(--soft); border-color:var(--line); }
+  .room-grid[data-view="devices"] { grid-template-areas:"devices transfers"; }
+  .room-grid[data-view="send"] { grid-template-areas:"send transfers"; }
+  .room-grid[data-view="devices"] > .sharing,.room-grid[data-view="send"] > .connections { display:none; }
+  .room-grid[data-view] .transfers { display:flex; }
+}

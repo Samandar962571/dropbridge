@@ -1,37 +1,51 @@
-"""Real Chromium browser regression. Run with python tests/test_browser.py."""
-import asyncio, os, subprocess, sys, time, urllib.request, tempfile, hashlib
+"""Real Chromium regression. Default demands WebRTC direct; relay-only for restricted networks."""
+import os, subprocess, sys, time, urllib.request, hashlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
 ROOT=Path(__file__).resolve().parents[1]
 PORT=18945;URL=f'http://127.0.0.1:{PORT}'
+RELAY_ONLY=os.environ.get('DROPBRIDGE_RELAY_ONLY')=='1'
+errors=[]
 def wait_server():
  for _ in range(100):
-  try: urllib.request.urlopen(URL+'/health',timeout=.5);return
-  except Exception: time.sleep(.1)
- raise RuntimeError('server not available')
-def create_peer(browser,label,mobile=False,relay=False):
- c=browser.new_context(viewport={'width':390 if mobile else 1160,'height':844 if mobile else 850},is_mobile=mobile,has_touch=mobile,permissions=['clipboard-read','clipboard-write'],accept_downloads=True)
- if not relay:c.add_init_script("window.pcs=[]; const RTC=window.RTCPeerConnection; if(RTC) window.RTCPeerConnection=class extends RTC{constructor(...a){super(...a);window.pcs.push(this)}};")
+  try:urllib.request.urlopen(URL+'/health',timeout=.5);return
+  except Exception:time.sleep(.1)
+ raise RuntimeError('server unavailable')
+def create_peer(browser,label,mobile=False,relay=False,disk=False):
+ c=browser.new_context(viewport={'width':390 if mobile else 1240,'height':844 if mobile else 850},is_mobile=mobile,has_touch=mobile,permissions=['clipboard-read','clipboard-write'],accept_downloads=True)
  if relay:c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
- p=c.new_page();p.on('pageerror',lambda e: errors.append(str(e)));p.on('console',lambda m: print('console',label,m.text,flush=True) if m.type=='error' else None)
+ if mobile:c.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+ if disk:
+  # Simulate the user's picker choice with a REAL browser OPFS writable file handle.
+  # This verifies streaming writes, not the OS native file-picker dialog.
+  c.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:async({suggestedName})=>{const root=await navigator.storage.getDirectory();return root.getFileHandle('test-'+suggestedName,{create:true})}})")
+ p=c.new_page();p.on('pageerror',lambda e:errors.append(str(e)))
  p.goto(URL);p.locator('#device').fill(label)
  return c,p
+def tab(p,view):
+ loc=p.locator('#tab-'+view)
+ if loc.is_visible():loc.click()
 def join(h,p,label,link):
- p.goto(link);p.locator('#code').wait_for();p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill(label);p.locator('#join').click()
- h.get_by_text(label+' wants to connect.').wait_for()
+ p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill(label);p.locator('#join').click()
+ tab(h,'devices');h.get_by_text(label+' wants to connect.').wait_for()
  h.locator('#requests .request').filter(has_text=label).get_by_role('button',name='Approve').click()
  p.locator('#room').wait_for(state='visible')
 def text_to(p,text):
- p.locator('#text').fill(text);p.locator('#send-text').click()
+ tab(p,'send');p.locator('#text').fill(text);p.locator('#send-text').click()
 def choose_file(p,name,data):
- p.locator('#files').set_input_files({'name':name,'mimeType':'application/octet-stream','buffer':data});p.locator('#send-files').click()
-def download_file(p,name,data):
- p.locator('.transfer').filter(has_text=name).get_by_role('button',name='Accept').click()
- a=p.locator('.transfer').filter(has_text=name).get_by_text('Download file')
- a.wait_for(timeout=30000)
+ tab(p,'send');p.locator('#files').set_input_files({'name':name,'mimeType':'application/octet-stream','buffer':data});p.locator('#send-files').click()
+def row(p,name):return p.locator('#transfers .transfer').filter(has_text=name)
+def download_file(p,name,data,choice='Accept once'):
+ tab(p,'transfers')
+ r=row(p,name);r.wait_for()
+ if choice:r.get_by_role('button',name=choice,exact=True).click()
+ a=r.get_by_text('Download file');a.wait_for(timeout=60000)
  with p.expect_download() as info:a.click()
  assert info.value.path().read_bytes()==data
-errors=[]
+ return r
+def select(p,label):
+ tab(p,'send');p.locator('#none').click();p.locator('#recipient-list label').filter(has_text=label).locator('input').check()
 proc=subprocess.Popen([sys.executable,'server.py'],cwd=ROOT,env=dict(os.environ,PORT=str(PORT),STUN_URL=''),stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
 try:
  wait_server()
@@ -39,79 +53,70 @@ try:
   browser=pw.chromium.launch(executable_path=os.environ.get('DROPBRIDGE_CHROMIUM') or None,headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns'])
   _,h=create_peer(browser,'Laptop')
   assert h.evaluate("document.documentElement.dataset.theme")=='light'
-  h.locator('#theme-toggle').click()
+  h.locator('#theme-toggle').click();h.reload();h.locator('#theme-toggle').wait_for()
   assert h.evaluate("document.documentElement.dataset.theme")=='dark'
-  h.reload();h.locator('#theme-toggle').wait_for()
-  assert h.evaluate("document.documentElement.dataset.theme")=='dark'
-  assert h.locator('#theme-toggle').get_attribute('aria-pressed')=='true'
-  h.locator('#device').fill('Laptop')
-  h.locator('#device').blur()
-  h.screenshot(path=str(ROOT/'dark-home-preview.png'),full_page=True)
-  h.locator('#theme-toggle').click()
-  assert h.evaluate("document.documentElement.dataset.theme")=='light'
-  print('Theme toggle and refresh persistence: PASS',flush=True)
-  h.locator('#create').click();h.locator('#room').wait_for(state='visible')
-  h.locator('#qr img').wait_for();h.locator('#copy-invite').click()
-  link=h.evaluate('navigator.clipboard.readText()')
+  h.locator('#device').fill('Laptop');h.locator('#theme-toggle').click()
+  h.locator('#create').click();h.locator('#room').wait_for();h.locator('#qr img').wait_for()
+  h.locator('#copy-invite').click();link=h.evaluate('navigator.clipboard.readText()')
   assert link.startswith(URL+'/#join=')
-  print('QR generated / secret in URL fragment',flush=True)
-  _,b=create_peer(browser,'Phone',True,relay=os.environ.get('DROPBRIDGE_RELAY_ONLY')=='1')
-  join(h,b,'Phone',link)
-  relay_only=os.environ.get('DROPBRIDGE_RELAY_ONLY')=='1'
-  if relay_only:
-   h.get_by_text('Encrypted relay ready').wait_for(timeout=15000)
-   b.get_by_text('Encrypted relay ready').wait_for(timeout=15000)
-   print('Local environment: relay-only test; WebRTC direct not asserted',flush=True)
-  else:
-   h.get_by_text('Direct • encrypted').wait_for(timeout=30000)
-   b.get_by_text('Direct • encrypted').wait_for(timeout=30000)
-   print('Actual WebRTC direct connection open',flush=True)
-  _,c=create_peer(browser,'Relay PC',relay=True)
-  join(h,c,'Relay PC',link)
+  _,b=create_peer(browser,'Phone',True,relay=RELAY_ONLY);join(h,b,'Phone',link)
+  tab(b,'devices')
+  route='Encrypted relay ready' if RELAY_ONLY else 'Direct • encrypted'
+  h.get_by_text(route).wait_for(timeout=30000);b.get_by_text(route).wait_for(timeout=30000)
+  print('QR approval and '+('relay-only' if RELAY_ONLY else 'real WebRTC direct'),flush=True)
+  _,c=create_peer(browser,'Relay PC',relay=True,disk=True);join(h,c,'Relay PC',link)
   h.locator('#peer-list .peer').filter(has_text='Relay PC').get_by_text('Encrypted relay ready').wait_for(timeout=15000)
   h.locator('#recipient-list input:enabled').nth(1).wait_for()
-  # Theme change never reloads or loses the private room.
-  h.locator('#theme-toggle').click()
-  b.locator('#theme-toggle').click()
-  assert h.evaluate("document.documentElement.dataset.theme")=='dark'
-  assert b.evaluate("document.documentElement.dataset.theme")=='dark'
-  assert h.locator('#room').is_visible() and b.locator('#room').is_visible()
+  # Desktop transfers are truly alongside sending, and mobile tabs fit.
+  assert h.locator('#transfers-panel').bounding_box()['x']>h.locator('#send-panel').bounding_box()['x']
+  assert h.locator('#transfers-panel').bounding_box()['y']<h.locator('#send-panel').bounding_box()['y']+100
   assert b.evaluate('document.documentElement.scrollWidth<=innerWidth')
-  h.screenshot(path=str(ROOT/'dark-room-preview.png'),full_page=True)
-  h.locator('#theme-toggle').click()
-  # Broadcast to both direct and relay.
+  b.locator('#theme-toggle').click();assert b.evaluate("document.documentElement.dataset.theme")=='dark'
   h.locator('#all').click();text_to(h,'https://example.org/game-room')
-  b.get_by_text('https://example.org/game-room',exact=True).wait_for()
+  tab(b,'transfers');b.get_by_text('https://example.org/game-room',exact=True).wait_for()
   c.get_by_text('https://example.org/game-room',exact=True).wait_for()
   b.locator('#transfers').get_by_role('button',name='Copy').click()
   assert b.evaluate('navigator.clipboard.readText()')=='https://example.org/game-room'
-  print('Broadcast selected devices, clipboard copy',flush=True)
-  # Selected recipient only.
-  h.locator('#none').click();h.locator('#recipient-list label').filter(has_text='Phone').locator('input').check()
-  text_to(h,'Phone only secret');b.get_by_text('Phone only secret',exact=True).wait_for();c.wait_for_timeout(300)
+  select(h,'Phone');text_to(h,'Phone only secret');tab(b,'transfers');b.get_by_text('Phone only secret',exact=True).wait_for()
   assert not c.get_by_text('Phone only secret',exact=True).count()
-  # Send direct file and an empty file, and relay file separately.
-  data=bytes(range(256))*2048
-  choose_file(h,'direct.bin',data);download_file(b,'direct.bin',data)
+  print('Theme + desktop dashboard + mobile tabs + selected broadcast: PASS',flush=True)
+  # A 4 MiB file traverses over 85 binary chunks; 32/24 chunk in-flight window.
+  data=bytes(range(256))*16384
+  start=time.monotonic();choose_file(h,'large.bin',data);download_file(b,'large.bin',data)
+  elapsed=time.monotonic()-start
+  row(h,'large.bin').get_by_text('Delivered ✓',exact=False).wait_for()
+  print(f'Binary file 4 MiB byte-exact, including browser acceptance/download: {elapsed:.2f}s',flush=True)
+  # Consent is per sender, not blanket acceptance. First opt in, then auto-accept.
+  choose_file(h,'trust.bin',b'private consent test');download_file(b,'trust.bin',b'private consent test','Always accept')
+  choose_file(h,'automatic.bin',b'auto within room');download_file(b,'automatic.bin',b'auto within room',None)
+  tab(b,'devices');b.get_by_text('Auto-accept on (this room)').wait_for()
+  b.get_by_role('button',name='Revoke auto-accept').click()
+  choose_file(h,'manual-again.bin',b'manual');tab(b,'transfers')
+  row(b,'manual-again.bin').get_by_role('button',name='Accept once').wait_for()
+  row(b,'manual-again.bin').get_by_role('button',name='Decline').click()
+  row(h,'manual-again.bin').get_by_text('Declined',exact=True).wait_for()
+  choose_file(h,'cancel.bin',b'cancel');tab(b,'transfers');row(b,'cancel.bin').get_by_role('button',name='Accept once').wait_for()
+  row(h,'cancel.bin').get_by_role('button',name='Cancel').click();row(b,'cancel.bin').get_by_text('Cancelled',exact=True).wait_for()
   choose_file(h,'empty.bin',b'');download_file(b,'empty.bin',b'')
-  h.locator('#none').click();h.locator('#recipient-list label').filter(has_text='Relay PC').locator('input').check()
-  choose_file(h,'relay.bin',data);download_file(c,'relay.bin',data)
-  print('Byte-exact 512 KiB files + zero-byte file',flush=True)
-  # Mobile sending to PC.
-  b.locator('#none').click();b.locator('#recipient-list label').filter(has_text='Laptop').locator('input').check()
-  text_to(b,'Phone to laptop');h.get_by_text('Phone to laptop',exact=True).wait_for()
-  # Host revokes guest; guest clears its data.
+  select(h,'Relay PC');choose_file(h,'disk.bin',data)
+  row(c,'disk.bin').get_by_role('button',name='Save to disk',exact=True).click()
+  row(c,'disk.bin').get_by_text('Saved to disk ✓',exact=False).wait_for(timeout=60000)
+  expected=hashlib.sha256(data).hexdigest()
+  digest=c.evaluate("""async()=>{const dir=await navigator.storage.getDirectory();const handle=await dir.getFileHandle('test-disk.bin');const f=await handle.getFile();const hex=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())), b=>b.toString(16).padStart(2,'0')).join('');await dir.removeEntry('test-disk.bin');return hex}""")
+  assert digest==expected
+  print('Always accept / revoke / decline / zero byte / actual OPFS disk stream: PASS',flush=True)
+  select(b,'Laptop');text_to(b,'Phone to laptop');h.get_by_text('Phone to laptop',exact=True).wait_for()
+  # 900px layout: transfers remain visible at the right.
+  h.set_viewport_size({'width':900,'height':850})
+  assert h.locator('#transfers-panel').is_visible()
+  assert h.evaluate('document.documentElement.scrollWidth<=innerWidth')
+  h.set_viewport_size({'width':1240,'height':850});h.locator('#theme-toggle').click();h.wait_for_timeout(200)
+  h.screenshot(path=str(ROOT/'desktop-v11-preview.png'),full_page=False)
+  tab(b,'transfers');b.screenshot(path=str(ROOT/'mobile-v11-preview.png'),full_page=False)
   h.locator('#peer-list .peer').filter(has_text='Relay PC').get_by_role('button',name='Remove').click()
-  c.locator('#setup').wait_for(state='visible');assert c.locator('#transfers').inner_text()==''
-  # Responsive screenshots before end.
-  h.screenshot(path=str(ROOT/'desktop-preview.png'),full_page=True)
-  b.screenshot(path=str(ROOT/'dark-mobile-preview.png'),full_page=True)
-  b.locator('#theme-toggle').click()
-  assert b.evaluate("document.documentElement.dataset.theme")=='light'
-  b.screenshot(path=str(ROOT/'mobile-preview.png'),full_page=True)
-  h.locator('#leave').click();b.locator('#setup').wait_for(state='visible')
-  print('Host revocation, room close, mobile send: PASS',flush=True)
+  c.locator('#setup').wait_for();h.locator('#leave').click();b.locator('#setup').wait_for()
   assert not errors,errors
+  print('Room revocation and leave: PASS',flush=True)
   browser.close()
 finally:
  proc.terminate();proc.wait()

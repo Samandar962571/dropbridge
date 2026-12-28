@@ -44,7 +44,7 @@ def join(h,p,label,link):
  h.locator('#requests .request').filter(has_text=label).get_by_role('button',name='Approve').click()
  p.locator('#room').wait_for(state='visible')
 def text_to(p,text):
- tab(p,'send');p.locator('#text').fill(text);p.locator('#send-text').click()
+ tab(p,'send');p.locator('#text').fill(text);p.locator('#text').press('Enter');p.wait_for_function("document.querySelector('#text').value===''")
 def choose_file(p,name,data):
  tab(p,'send');p.locator('#files').set_input_files({'name':name,'mimeType':'application/octet-stream','buffer':data});p.locator('#send-files').click()
 def row(p,name):return p.locator('#transfers .transfer').filter(has_text=name)
@@ -77,7 +77,20 @@ try:
   h.get_by_text(route).wait_for(timeout=30000);b.get_by_text(route).wait_for(timeout=30000)
   if RELAY_ONLY:assert h.locator('#state').inner_text()=='Online relay'
   print('QR approval and '+('relay-only' if RELAY_ONLY else 'real WebRTC direct'),flush=True)
-  _,c=create_peer(browser,'Relay PC',relay=True,disk=True);join(h,c,'Relay PC',link)
+  _,c=create_peer(browser,'Relay PC',relay=True,disk=True)
+  h.locator('#short-pair-code').wait_for()
+  short=h.locator('#short-pair-code').inner_text();pin=h.locator('#short-pair-pin').inner_text();assert len(short)==4 and len(pin)==4 and pin.isdigit()
+  c.locator('#code').fill(short);c.locator('#pair-pin').fill(pin);c.locator('#join').click()
+  c.locator('#pair-confirm .pair-code').wait_for()
+  host_req=h.locator('#requests .request').filter(has_text='Relay PC')
+  host_req.locator('.pair-code').wait_for()
+  assert c.locator('#pair-confirm .pair-code').inner_text()==host_req.locator('.pair-code').inner_text()
+  assert not c.locator('#room').is_visible()
+  host_req.get_by_role('button',name='Codes match — approve').click()
+  assert not c.locator('#room').is_visible()
+  c.locator('#pair-confirm').get_by_role('button',name='Codes match',exact=True).click()
+  c.locator('#room').wait_for()
+  print('Short code + matching SAS + both-device consent: PASS',flush=True)
   h.locator('#peer-list .peer').filter(has_text='Relay PC').get_by_text('Encrypted relay ready').wait_for(timeout=15000)
   h.locator('#recipient-list input:enabled').nth(1).wait_for()
   # Desktop transfers are truly alongside sending, and mobile tabs fit.
@@ -93,6 +106,24 @@ try:
   select(h,'Phone');text_to(h,'Phone only secret');tab(b,'transfers');b.get_by_text('Phone only secret',exact=True).wait_for()
   assert not c.get_by_text('Phone only secret',exact=True).count()
   print('Theme + desktop dashboard + mobile tabs + selected broadcast: PASS',flush=True)
+  # The chat has independent conversations, unread count, receipt and back view;
+  # chat traffic never becomes a transfer card.
+  n=h.locator('#transfers .transfer').count()
+  h.locator('#chat-open').click();h.locator('#chat-input').fill('Hello everyone');h.locator('#chat-input').press('Enter')
+  b.locator('#chat-unread').wait_for();c.locator('#chat-unread').wait_for()
+  assert h.locator('#chat-input').input_value()==''
+  b.locator('#chat-open').click();b.locator('#chat-messages').get_by_text('Hello everyone',exact=True).wait_for()
+  c.locator('#chat-open').click();c.locator('#chat-messages').get_by_text('Hello everyone',exact=True).wait_for()
+  h.locator('#chat-messages').get_by_text('Delivered ✓',exact=False).wait_for()
+  h.locator('#chat-target').select_option(label='Phone')
+  h.locator('#chat-input').fill('Private chat test');h.locator('#chat-send').click()
+  b.locator('#chat-target option').filter(has_text='Laptop (1 new)').wait_for(state='attached');b.locator('#chat-target').select_option(label='Laptop (1 new)')
+  b.locator('#chat-messages').get_by_text('Private chat test',exact=True).wait_for()
+  assert not c.locator('#chat-messages').get_by_text('Private chat test',exact=True).count()
+  assert h.locator('#transfers .transfer').count()==n
+  for p in (h,b,c):p.locator('#chat-back').click()
+  assert h.locator('#room').is_visible()
+  print('Chat group + direct + unread + delivery + separate inbox + back: PASS',flush=True)
   # A 4 MiB file traverses over 85 binary chunks; 32/24 chunk in-flight window.
   data=bytes(range(256))*16384
   start=time.monotonic();choose_file(h,'large.bin',data);download_file(b,'large.bin',data)
@@ -131,6 +162,13 @@ try:
   digest=c.evaluate("""async()=>{const dir=await navigator.storage.getDirectory();const handle=await dir.getFileHandle('test-disk.bin');const f=await handle.getFile();const hex=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())), b=>b.toString(16).padStart(2,'0')).join('');await dir.removeEntry('test-disk.bin');return hex}""")
   assert digest==expected
   print('Always accept / revoke / decline / zero byte / actual OPFS disk stream: PASS',flush=True)
+  if RELAY_ONLY and os.environ.get('DROPBRIDGE_SKIP_LARGE')!='1':
+   select(h,'Phone')
+   fifty=bytes(range(256))*(50*1024*1024//256)
+   choose_file(h,'relay-50mib.bin',fifty);download_file(b,'relay-50mib.bin',fifty)
+   row(h,'relay-50mib.bin').get_by_text('Delivered ✓',exact=False).wait_for()
+   print('50 MiB exact relay file: PASS',flush=True)
+
   select(b,'Laptop');text_to(b,'Phone to laptop');h.get_by_text('Phone to laptop',exact=True).wait_for()
   # 900px layout: transfers remain visible at the right.
   h.set_viewport_size({'width':900,'height':850})

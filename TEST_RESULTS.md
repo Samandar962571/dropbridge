@@ -18,3 +18,12 @@
 - The strict full browser CI also deliberately closes the direct channel mid-file and verifies recovery through a permitted route. This new direct-path regression must pass on GitHub before merging; local cloud Chromium does not expose usable RTC candidates.
 - Local host candidates are attempted first before STUN-assisted online negotiation. Actual LAN and WAN throughput is network/device dependent. No promise of zero freezes, continuous transfers after browser refresh, or unlimited server relay bandwidth.
 - V1.2 protocol version 3: refresh every participant after deployment. A deployment interrupts existing sessions and incomplete transfers.
+
+## V1.3 room chat, code + PIN, and 50 MiB relay
+- Local server: 8 tests passed, including 4-character code plus four-digit PIN; wrong/missing/numeric PINs rejected, forced identical room-code/different-PIN collision, leading zero preservation, expired/single-use combinations, per-room-code attempt caps across IPs, pending isolation and approval gating, relay pacing and health v1.3.0.
+- 10 Node crypto/network tests passed, including pairwise encryption and short-pair key agreement, matching SAS, invite wrapping, and transcript-binding rejection.
+- Real Chromium relay regression: short code + mutually checked six-digit verification, group and private chat, per-conversation unread, delivery acknowledgements, separate transfer inbox, back navigation, Enter-to-send and successful draft clearing. QR/full invite still works.
+- Actual 50 MiB relay transfer: verified byte-for-byte in browser via download, and separately via local aiohttp WebSocket test. This is a local test, NOT a measured Render or physical hotspot speed.
+- Responsive modal tested at desktop, 390px and 320px portrait, and mobile landscape; keyboard navigation, back and focus recovery. Existing UI layout and themes preserved.
+- Prior recovery/consent/auto-accept/revoke/cancel/decline/OPFS/direct-to-disk regression retested on relay. Direct path with host and STUN candidates gathered together must still pass strict direct GitHub CI; real Android hotspot and WAN speed are unverified.
+- Protocol v4: refresh all clients, recreate rooms after deploy. Short lookup is one-use and expires in two minutes; short code and PIN are not the full invite encryption secret. Both devices must compare the displayed verification digits before approving. This remains an early, unaudited project.

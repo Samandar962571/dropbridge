@@ -3,10 +3,13 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import WSServerHandshakeError, WSMsgType
-from server import make_app, ROOMS
+from server import make_app, ROOMS, BINARY_MAX, BytePacer, SHORT_CODES, SHORT_ATTEMPTS, MIB, short_attempt
+from unittest.mock import patch
+import time
 
 class RoomTests(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
+  SHORT_ATTEMPTS.clear()
   self.client=TestClient(TestServer(make_app()));await self.client.start_server()
   self.origin=str(self.client.make_url('/')).rstrip('/')
   self.sockets=[]
@@ -15,7 +18,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await self.client.close()
  async def socket(self,kind,room,name):
   s=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(s)
-  await s.send_json({'t':kind,'room':room,'name':name,'v':3});return s
+  await s.send_json({'t':kind,'room':room,'name':name,'v':4});return s
  async def message(self,s,kind):
   for _ in range(10):
    m=await s.receive(timeout=2)
@@ -57,8 +60,147 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   old=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(old)
   await old.send_json({'t':'create','room':'e'*64,'name':'old'})
   self.assertIn('Refresh',(await self.message(old,'error'))['message'])
-  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'1.2.0')
+  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'1.3.0')
+  r=await self.client.get('/config');self.assertEqual((await r.json())['relayFileLimit'],50*MIB)
   r=await self.client.get('/');self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
   self.assertEqual(r.headers['Cache-Control'],'no-store')
+
+ async def test_short_code_pending_scope_single_use_and_confirmation(self):
+  room='c'*64;h=await self.socket('create',room,'Host')
+  hid=(await self.message(h,'welcome'))['id'];await self.message(h,'roster')
+  await h.send_json({'t':'short-create'})
+  invite=await self.message(h,'short-code')
+  code=invite['code'];pin=invite['pin'];self.assertRegex(code,r'^[0-9A-HJKMNP-TV-Z]{4}$');self.assertRegex(pin,r'^[0-9]{4}$');self.assertEqual(invite['expiresIn'],120)
+  # Malformed key has no ability to consume a valid code.
+  bad=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(bad)
+  await bad.send_json({'t':'join-short','code':code,'pin':pin,'pub':'bad','name':'bad','v':4})
+  self.assertIn('invalid', (await self.message(bad,'error'))['message'])
+  self.assertIn((code,pin),SHORT_CODES)
+  pub='B'+'a'*86
+  for bad_pin in [None, '123', 1234, '0001' if pin!='0001' else '0002']:
+   bad=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(bad)
+   request={'t':'join-short','code':code,'pub':pub,'name':'bad','v':4}
+   if bad_pin is not None: request['pin']=bad_pin
+   await bad.send_json(request)
+   self.assertIn('invalid',(await self.message(bad,'error'))['message'])
+   self.assertIn((code,pin),SHORT_CODES)
+  guest=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(guest)
+  await guest.send_json({'t':'join-short','code':code.lower(),'pin':pin,'pub':pub,'name':'Guest','v':4})
+  pending=await self.message(guest,'pending');gid=pending['id']
+  self.assertEqual(pending,{'t':'pending','id':gid,'room':room,'hostId':hid,'short':True})
+  self.assertEqual(await self.message(h,'request'),{'t':'request','id':gid,'name':'Guest','short':True,'pub':pub})
+  self.assertNotIn((code,pin),SHORT_CODES)
+  reused=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(reused)
+  await reused.send_json({'t':'join-short','code':code,'pin':pin,'pub':pub,'name':'Replay','v':4})
+  self.assertIn('expired',(await self.message(reused,'error'))['message'])
+  # Host cannot approve quick guest before a shaped ready frame.
+  await h.send_json({'t':'approve','to':gid})
+  with self.assertRaises(asyncio.TimeoutError): await guest.receive(timeout=.1)
+  # Pending guests cannot inject normal ciphertext, and only the host may send handshake material.
+  await guest.send_json({'t':'relay','to':hid,'payload':'unapproved'})
+  await guest.send_json({'t':'short-key','to':hid,'payload':{'ready':True}})
+  with self.assertRaises(asyncio.TimeoutError): await h.receive(timeout=.1)
+  await h.send_json({'t':'short-key','to':gid,'payload':{'pub':pub}})
+  self.assertEqual(await self.message(guest,'short-key'),{'t':'short-key','from':hid,'payload':{'pub':pub}})
+  await h.send_json({'t':'short-key','to':gid,'payload':{'wrapped':'encrypted-in-test'}})
+  self.assertEqual((await self.message(guest,'short-key'))['payload'],{'wrapped':'encrypted-in-test'})
+  await guest.send_json({'t':'short-key','to':hid,'payload':{'ready':'encrypted-ready'}})
+  self.assertEqual(await self.message(h,'short-key'),{'t':'short-key','from':gid,'payload':{'ready':'encrypted-ready'}})
+  await h.send_json({'t':'approve','to':gid});await self.message(guest,'welcome')
+  await self.message(guest,'roster');await self.message(h,'roster')
+  await h.send_json({'t':'short-create'});latest=await self.message(h,'short-code')
+  # Expired codes cannot create pending members.
+  SHORT_CODES[(latest['code'],latest['pin'])]=(room,time.monotonic()-1)
+  stale=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(stale)
+  await stale.send_json({'t':'join-short','code':latest['code'],'pin':latest['pin'],'pub':pub,'name':'Expired','v':4})
+  self.assertIn('expired',(await self.message(stale,'error'))['message'])
+
+ async def test_short_code_collision_pins_disambiguate(self):
+  rooms=['e'*64,'f'*64]
+  hosts=[]
+  for i,room in enumerate(rooms):
+   h=await self.socket('create',room,'Host '+str(i))
+   hid=(await self.message(h,'welcome'))['id'];await self.message(h,'roster')
+   hosts.append((h,hid))
+  with patch('server.secrets.choice',return_value='A'),patch('server.secrets.randbelow',side_effect=[7,7,42]):
+   for h,_ in hosts:
+    await h.send_json({'t':'short-create'})
+    invite=await self.message(h,'short-code')
+    self.assertEqual(invite['code'],'AAAA')
+    self.assertIn(invite['pin'],['0007','0042'])
+  self.assertEqual(SHORT_CODES[('AAAA','0007')][0],rooms[0])
+  self.assertEqual(SHORT_CODES[('AAAA','0042')][0],rooms[1])
+  guest=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(guest)
+  await guest.send_json({'t':'join-short','code':'AAAA','pin':'0042','pub':'B'+'a'*86,'name':'Guest','v':4})
+  pending=await self.message(guest,'pending')
+  self.assertEqual(pending['room'],rooms[1]);self.assertEqual(pending['hostId'],hosts[1][1])
+  await self.message(hosts[1][0],'request')
+  self.assertIn(('AAAA','0007'),SHORT_CODES)
+  self.assertNotIn(('AAAA','0042'),SHORT_CODES)
+  with self.assertRaises(asyncio.TimeoutError): await hosts[0][0].receive(timeout=.1)
+
+ async def test_quick_code_rate_limit(self):
+  for i in range(12):
+   s=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(s)
+   await s.send_json({'t':'join-short','code':'ABCD','pin':'1234','pub':'B'+'a'*86,'name':'test','v':4})
+   self.assertIn('invalid',(await self.message(s,'error'))['message'])
+  s=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(s)
+  await s.send_json({'t':'join-short','code':'ABCD','pin':'1234','pub':'B'+'a'*86,'name':'test','v':4})
+  self.assertIn('Too many',(await self.message(s,'error'))['message'])
+
+ async def test_relay_paces_without_dropping(self):
+  room='d'*64;h=await self.socket('create',room,'Host')
+  hid=(await self.message(h,'welcome'))['id'];await self.message(h,'roster')
+  guests=[]
+  for name in ['A','B']:
+   g=await self.socket('join',room,name);gid=(await self.message(g,'pending'))['id'];await self.message(h,'request')
+   await h.send_json({'t':'approve','to':gid});await self.message(g,'welcome')
+   await self.message(g,'roster');await self.message(h,'roster')
+   for old,_ in guests: await self.message(old,'roster')
+   guests.append((g,gid))
+  payload=bytes([0xD2])+b'x'*(BINARY_MAX-25)
+  # 64 full chunks per recipient = >6 MiB total, more than 2 MiB burst.
+  # Read while sending to avoid unnecessary receiver transport buffering.
+  async def receive(g):
+   for i in range(64):
+    m=await g.receive(timeout=10)
+    self.assertEqual(m.type,WSMsgType.BINARY);self.assertEqual(m.data,hid.encode()+payload)
+  async def send():
+   for i in range(64):
+    for _,gid in guests: await h.send_bytes(gid.encode()+payload)
+  started=time.monotonic()
+  await asyncio.gather(send(),*(receive(g) for g,_ in guests))
+  elapsed=time.monotonic()-started
+  # Default 2MiB/s after 2MiB burst. No "limited" message and no loss.
+  self.assertGreater(elapsed,1.5)
+  with self.assertRaises(asyncio.TimeoutError): await h.receive(timeout=.1)
+
+class PacingTests(unittest.TestCase):
+ def test_distributed_pin_guess_limit(self):
+  SHORT_ATTEMPTS.clear()
+  try:
+   now=time.monotonic()
+   for i in range(12): self.assertTrue(short_attempt(str(i),'ABCD',now))
+   self.assertFalse(short_attempt('new address','abcd',now))
+   self.assertTrue(short_attempt('new address','ABCE',now))
+   self.assertTrue(short_attempt('new address','ABCD',now+61))
+  finally:
+   SHORT_ATTEMPTS.clear()
+
+ def test_two_50_mib_transfers_fit_over_time(self):
+  sender=BytePacer(120*MIB,2*MIB);shared=BytePacer(480*MIB,8*MIB)
+  now=max(sender.updated,shared.updated)
+  elapsed=0.0
+  left=50*MIB
+  while left:
+   data=min(left,48*1024);left-=data
+   # Each recipient carries the complete binary frame including peer prefix, nonce and tag.
+   for _ in range(2):
+    size=data+24+21+12+16
+    delay=max(sender.reserve(size,now),shared.reserve(size,now))
+    self.assertGreaterEqual(delay,0); self.assertLess(delay,.1)
+    now+=delay;elapsed+=delay
+  self.assertGreater(elapsed,48)
+  self.assertLess(elapsed,51)
 
 if __name__=='__main__':unittest.main()

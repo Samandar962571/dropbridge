@@ -35,3 +35,14 @@ test('Binary chunk authenticated, bounded and byte-exact; no double base64',asyn
  await assert.rejects(unpackChunk(kb,room,'b','a',frame));
  await assert.rejects(packChunk(ka,room,'a','b',id,0,new Uint8Array(CHUNK_SIZE+1)));
 });
+
+test('short invitation shared key, SAS and encrypted secret',async()=>{
+ const {shortPairKey,makeIdentity,pack,unpack}=await import('../web/crypto.js');
+ const a=await makeIdentity(),b=await makeIdentity(),room='a'.repeat(64);
+ const ak=await shortPairKey(a,b.pub,room,'host','guest',a.pub,b.pub),bk=await shortPairKey(b,a.pub,room,'host','guest',a.pub,b.pub);
+ assert.equal(ak.sas,bk.sas);assert.match(ak.sas,/^\d{6}$/);
+ const enc=await pack(ak.key,room,'host','guest',{secret:'invite'});
+ assert.deepEqual(await unpack(bk.key,room,'host','guest',enc),{secret:'invite'});
+ const wrong=await shortPairKey(b,a.pub,'b'.repeat(64),'host','guest',a.pub,b.pub);
+ await assert.rejects(()=>unpack(wrong.key,room,'host','guest',enc));
+});

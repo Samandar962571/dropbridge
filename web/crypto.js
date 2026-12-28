@@ -51,3 +51,18 @@ export async function unpackChunk(key,room,from,to,wire){
  const data=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(CHUNK_HEADER,CHUNK_HEADER+NONCE),additionalData:chunkAAD(room,from,to,header)},key,bytes.subarray(CHUNK_HEADER+NONCE)));
  return {id,seq,data};
 }
+
+// Short code only locates a pending host. The full random invite stays
+// end-to-end encrypted; the users must compare a six-digit SAS in person.
+export async function shortPairKey(identity, remote, room, host, guest, hostPub, guestPub) {
+ const pub=await crypto.subtle.importKey('raw',b64ToBytes(remote),{name:'ECDH',namedCurve:'P-256'},false,[]);
+ const shared=await crypto.subtle.deriveBits({name:'ECDH',public:pub},identity.privateKey,256);
+ const base=await crypto.subtle.importKey('raw',shared,'HKDF',false,['deriveKey','deriveBits']);
+ const transcript=utf8('DropBridge/short/v1|'+room+'|'+host+'|'+guest+'|'+hostPub+'|'+guestPub);
+ const salt=await digest(transcript);
+ const options={name:'HKDF',hash:'SHA-256',salt,info:utf8('invite encryption')};
+ const key=await crypto.subtle.deriveKey(options,base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const check=new Uint8Array(await crypto.subtle.deriveBits({...options,info:utf8('human verification')},base,32));
+ const sas=String(new DataView(check.buffer).getUint32(0)%1000000).padStart(6,'0');
+ return {key,sas};
+}

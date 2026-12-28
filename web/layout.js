@@ -128,5 +128,36 @@
   window.DropBridgeLayout = Object.freeze({
     show(view) { if (!room.hidden) go(view,!desktop.matches); }
   });
+  // The full-screen chat is an independent modal. Keep the underlying
+  // transfer workspace intact and out of the keyboard/focus traversal.
+  const chat = byId('chat-screen');
+  const outsideChat = Array.from(document.querySelectorAll('body > header, body > main, body > footer'));
+  let chatWasOpen = false;
+  function syncChat() {
+    const open = !chat.hidden;
+    outsideChat.forEach(node => { node.inert = open; });
+    if (open && !chat.contains(document.activeElement)) byId('chat-back').focus({preventScroll:true});
+    else if (!open && chatWasOpen && !room.hidden &&
+        (chat.contains(document.activeElement) || document.activeElement === document.body)) {
+      byId('chat-open').focus({preventScroll:true});
+    }
+    chatWasOpen = open;
+  }
+  new MutationObserver(syncChat).observe(chat,{attributes:true,attributeFilter:['hidden']});
+  chat.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      byId('chat-back').click();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const items = Array.from(chat.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href]'))
+      .filter(node => node.getClientRects().length && node.tabIndex >= 0);
+    if (!items.length) return;
+    const first = items[0], last = items[items.length-1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+  syncChat();
   syncRoom();
 })();

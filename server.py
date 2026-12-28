@@ -1,6 +1,6 @@
 """DropBridge signaling and bounded, ciphertext-only relay. No uploaded files."""
 import asyncio, json, os, re, secrets, time
-from collections import defaultdict, deque
+from collections import deque
 from pathlib import Path
 from aiohttp import web, WSMsgType
 
@@ -15,7 +15,52 @@ ROOM_TTL = 3600 * 8
 PENDING_TTL = 120
 MAX_SOCKETS = 400
 MAX_ROOMS = 100
-RELAY_BYTES_PER_MINUTE = int(os.getenv("RELAY_BYTES_PER_MINUTE", str(60 * 1024 * 1024)))
+# Limit data without silently discarding file chunks when a sender's budget
+# runs out. Quotas pace the existing bounded stream; the server never queues a
+# complete file. The shared rate also limits load across rooms.
+MIB = 1024 * 1024
+RELAY_FILE_LIMIT = 50 * MIB
+RELAY_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_BYTES_PER_MINUTE", str(120 * MIB))))
+RELAY_GLOBAL_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_GLOBAL_BYTES_PER_MINUTE", str(480 * MIB))))
+RELAY_SENDER_BURST = 2 * MIB
+RELAY_GLOBAL_BURST = 8 * MIB
+
+class BytePacer:
+    """A token bucket with async pacing instead of lossy rate-limit rejection.
+
+    Reservations are synchronous on the event loop; each websocket owns at
+    most one pending frame, so even the shared bucket has a bounded backlog.
+    Negative tokens represent reserved bandwidth, not buffered file bytes.
+    """
+    def __init__(self, bytes_per_minute, burst):
+        self.rate = bytes_per_minute / 60
+        self.burst = burst
+        self.tokens = float(burst)
+        self.updated = time.monotonic()
+
+    def reserve(self, size, now):
+        self.tokens = min(self.burst, self.tokens + max(0, now-self.updated)*self.rate)-size
+        self.updated = now
+        return max(0, -self.tokens/self.rate)
+
+    async def pace(self, shared, size):
+        now = time.monotonic()
+        delay = max(self.reserve(size, now), shared.reserve(size, now))
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+RELAY_PACER = web.AppKey("relay_pacer", BytePacer)
+SHORT_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+SHORT_LENGTH = 4
+SHORT_TTL = 120
+SHORT_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{4}$")
+SHORT_PIN_RE = re.compile(r"^[0-9]{4}$")
+RAW_P256_RE = re.compile(r"^[A-Za-z0-9_-]{87}$")
+SHORT_GLOBAL_ATTEMPTS = 120
+SHORT_IP_ATTEMPTS = 12
+SHORT_CODE_ATTEMPTS = 12
+SHORT_CODES = {}
+SHORT_ATTEMPTS = deque()
 ROOMS = {}
 SOCKETS = set()
 
@@ -40,9 +85,64 @@ async def roster(room):
     msg = {"t": "roster", "peers": peers(room)}
     await asyncio.gather(*(send(x["ws"], msg) for x in list(room["members"].values()) if x["approved"]))
 
+def drop_short_code(room):
+    code = room.pop("short_code", None)
+    if code:
+        SHORT_CODES.pop(code, None)
+
+def create_short_code(room):
+    drop_short_code(room)
+    while True:
+        code = ''.join(secrets.choice(SHORT_ALPHABET) for _ in range(SHORT_LENGTH))
+        pin = f"{secrets.randbelow(10000):04d}"
+        pair = (code,pin)
+        if pair not in SHORT_CODES: break
+    room["short_code"] = pair
+    SHORT_CODES[pair] = (room["id"], time.monotonic()+SHORT_TTL)
+    return pair
+
+def normalized_short_code(code):
+    if not isinstance(code,str): return None
+    code=code.upper().replace("-","").replace(" ","")
+    return code if SHORT_RE.fullmatch(code) else None
+
+def short_attempt(remote, code, now):
+    while SHORT_ATTEMPTS and SHORT_ATTEMPTS[0][0] < now-60:
+        SHORT_ATTEMPTS.popleft()
+    # request.remote is the observed transport address; forwarded headers
+    # supplied by clients are not treated as an identity. A per-room-code cap
+    # also limits distributed PIN guessing against a visible room code.
+    code=normalized_short_code(code)
+    if (len(SHORT_ATTEMPTS) >= SHORT_GLOBAL_ATTEMPTS
+        or sum(ip==remote for _,ip,_ in SHORT_ATTEMPTS) >= SHORT_IP_ATTEMPTS
+        or (code is not None and sum(previous==code for _,_,previous in SHORT_ATTEMPTS) >= SHORT_CODE_ATTEMPTS)):
+        return False
+    SHORT_ATTEMPTS.append((now,remote,code))
+    return True
+
+def guest_public_key(value):
+    # Receiver imports and validates the 65-byte P-256 public point.
+    return value if isinstance(value,str) and RAW_P256_RE.fullmatch(value) else None
+
+def resolve_short_code(code, pin, now):
+    if not isinstance(pin,str) or not SHORT_PIN_RE.fullmatch(pin): return None
+    code=normalized_short_code(code)
+    if code is None: return None
+    pair=(code,pin)
+    entry=SHORT_CODES.get(pair)
+    if not entry: return None
+    rid,expires=entry
+    room=ROOMS.get(rid)
+    if room is None or room.get("short_code")!=pair or expires<=now:
+        SHORT_CODES.pop(pair,None)
+        if room is not None and room.get("short_code")==pair: room.pop("short_code",None)
+        return None
+    return room
+
 async def remove(room, member):
     if room["members"].pop(member["id"], None) is None: return
     if member["id"] == room["host"]:
+        drop_short_code(room)
         ROOMS.pop(room["id"], None)
         others = list(room["members"].values())
         room["members"].clear()
@@ -57,6 +157,11 @@ async def expiry(app):
     while True:
         await asyncio.sleep(10)
         now = time.monotonic()
+        for code,(rid,expires) in list(SHORT_CODES.items()):
+            if expires <= now:
+                SHORT_CODES.pop(code,None)
+                r=ROOMS.get(rid)
+                if r is not None and r.get("short_code")==code: r.pop("short_code",None)
         for room in list(ROOMS.values()):
             if now - room["created"] > ROOM_TTL and room["members"].get(room["host"]):
                 await room["members"][room["host"]]["ws"].close()
@@ -81,7 +186,9 @@ async def websocket(request):
     ws=web.WebSocketResponse(heartbeat=25, timeout=1, max_msg_size=MAX_MESSAGE, compress=False)
     await ws.prepare(request); SOCKETS.add(ws)
     room=member=None
-    recent=deque(); relay=deque(); relay_total=0
+    recent=deque()
+    relay_pacer=BytePacer(RELAY_BYTES_PER_MINUTE, RELAY_SENDER_BURST)
+    shared_pacer=request.app[RELAY_PACER]
     try:
         first=await asyncio.wait_for(ws.receive(), timeout=12)
         if first.type!=WSMsgType.TEXT: return ws
@@ -89,9 +196,21 @@ async def websocket(request):
         except ValueError: return ws
         if not isinstance(data,dict): return ws
         kind=data.get("t"); rid=data.get("room")
-        if data.get("v") != 3:
+        if data.get("v") != 4:
             await send(ws,{"t":"error","message":"New DropBridge version available. Refresh this page."});return ws
-        if not isinstance(rid,str) or not ROOM_RE.fullmatch(rid) or kind not in {"create","join"}:
+        short = kind=="join-short"
+        guest_pub=None
+        quick_room=None
+        if short:
+            now=time.monotonic()
+            if not short_attempt(request.remote or "unknown",data.get("code"),now):
+                await send(ws,{"t":"error","message":"Too many quick joins. Wait a minute or use an invite link."});return ws
+            guest_pub=guest_public_key(data.get("pub"))
+            quick_room=resolve_short_code(data.get("code"),data.get("pin"),now)
+            if guest_pub is None or quick_room is None:
+                await send(ws,{"t":"error","message":"Quick room code or PIN invalid or expired. Ask the host for new details."});return ws
+            rid=quick_room["id"]
+        elif not isinstance(rid,str) or not ROOM_RE.fullmatch(rid) or kind not in {"create","join"}:
             await send(ws,{"t":"error","message":"Invalid room"});return ws
         pid=secrets.token_hex(12)
         member={"id":pid,"name":clean_name(data.get("name")),"ws":ws,"approved":kind=="create","joined":time.monotonic()}
@@ -106,9 +225,16 @@ async def websocket(request):
             room=ROOMS.get(rid)
             if not room or len(room["members"])>=MAX_PEERS:
                 room=None;await send(ws,{"t":"error","message":"Room unavailable or full."});return ws
+            member["short"]=short
             room["members"][pid]=member
-            await send(ws,{"t":"pending","id":pid})
-            await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"]})
+            if short:
+                # Consume after admission, not after an incorrect lookup.
+                drop_short_code(room)
+                await send(ws,{"t":"pending","id":pid,"room":rid,"hostId":room["host"],"short":True})
+                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],"short":True,"pub":guest_pub})
+            else:
+                await send(ws,{"t":"pending","id":pid})
+                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"]})
         async for msg in ws:
             now=time.monotonic()
             while recent and recent[0]<now-1: recent.popleft()
@@ -122,11 +248,7 @@ async def websocket(request):
                 target=data[:24].decode("ascii")
                 dest=room["members"].get(target)
                 if not dest or not dest["approved"] or target==pid: continue
-                n=len(data)
-                while relay and relay[0][0]<now-60: relay_total-=relay.popleft()[1]
-                if relay_total+n>RELAY_BYTES_PER_MINUTE:
-                    await send(ws,{"t":"limited","to":target});continue
-                relay.append((now,n));relay_total+=n
+                await relay_pacer.pace(shared_pacer, len(data))
                 await send_binary(dest["ws"],pid.encode("ascii")+data[24:])
                 continue
             if msg.type!=WSMsgType.TEXT: break
@@ -137,11 +259,33 @@ async def websocket(request):
             if t=="leave":
                 await remove(room,member)
                 break
-            if not member["approved"]: continue
             target=d.get("to")
             dest=room["members"].get(target) if isinstance(target,str) else None
+            if t=="short-key" and member.get("short") and not member["approved"] and target==room["host"] and dest and dest["approved"]:
+                payload=d.get("payload")
+                if isinstance(payload,dict) and set(payload)=={"ready"} and isinstance(payload["ready"],str) and 0<len(payload["ready"])<=20000:
+                    member["short_ready"]=True
+                    await send(dest["ws"],{"t":"short-key","from":pid,"payload":payload})
+                continue
+            if not member["approved"]: continue
+            if t=="short-create" and pid==room["host"]:
+                existing=room.get("short_code")
+                if existing in SHORT_CODES and now-member.get("short_created_at",-1000)<1:
+                    code=existing
+                    ttl=max(1,int(SHORT_CODES[code][1]-now))
+                else:
+                    member["short_created_at"]=now
+                    code=create_short_code(room)
+                    ttl=SHORT_TTL
+                await send(ws,{"t":"short-code","code":code[0],"pin":code[1],"expiresIn":ttl});continue
+            if t=="short-key" and pid==room["host"] and dest and dest.get("short") and not dest["approved"] and target!=pid:
+                payload=d.get("payload")
+                if isinstance(payload,dict) and len(json.dumps(payload))<=20000:
+                    await send(dest["ws"],{"t":"short-key","from":pid,"payload":payload})
+                continue
             if t in ("approve","deny","kick") and pid==room["host"] and dest and target!=pid:
                 if t=="approve" and not dest["approved"]:
+                    if dest.get("short") and not dest.get("short_ready"): continue
                     dest["approved"]=True
                     await send(dest["ws"],{"t":"welcome","id":target,"host":False})
                     await roster(room)
@@ -154,11 +298,7 @@ async def websocket(request):
             payload=d.get("payload")
             if t=="relay":
                 if not isinstance(payload,str) or len(payload)>90000: continue
-                n=len(payload)
-                while relay and relay[0][0]<now-60: relay_total-=relay.popleft()[1]
-                if relay_total+n>RELAY_BYTES_PER_MINUTE:
-                    await send(ws,{"t":"limited","to":target});continue
-                relay.append((now,n));relay_total+=n
+                await relay_pacer.pace(shared_pacer, len(msg.data.encode("utf-8")))
             elif not isinstance(payload,dict) or len(json.dumps(payload))>20000: continue
             await send(dest["ws"],{"t":t,"from":pid,"payload":payload})
     except (asyncio.TimeoutError, ConnectionError, RuntimeError):
@@ -181,10 +321,11 @@ async def security(request, handler):
     return response
 
 async def index(request): return web.FileResponse(ROOT/"index.html")
-async def health(request): return web.json_response({"ok":True,"version":"1.2.0","rooms":len(ROOMS)})
-async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":10*1024*1024})
+async def health(request): return web.json_response({"ok":True,"version":"1.3.0","rooms":len(ROOMS)})
+async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT})
 def make_app():
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)
+    app[RELAY_PACER] = BytePacer(RELAY_GLOBAL_BYTES_PER_MINUTE, RELAY_GLOBAL_BURST)
     app.cleanup_ctx.append(context)
     app.router.add_get("/",index);app.router.add_get("/health",health)
     app.router.add_get("/config",config);app.router.add_get("/ws",websocket)

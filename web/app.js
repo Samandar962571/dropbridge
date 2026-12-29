@@ -24,7 +24,7 @@ let ws,room,secret,me,host=false,identity,material,config={stun:'',relayFileLimi
 const peers=new Map(),selection=new Set(),requests=new Map(),incoming=new Map(),outgoing=new Map(),urls=new Set(),seen=new Map(),completedIncoming=new Map();
 let files=[],receivedBytes=0, noticeTimer, wsQueue=Promise.resolve(), localProof,textSending=false;
 const chatHistory=[],chatUnread=new Map(),chatTyping=new Map(),CHAT_MAX=250,CHAT_TEXT_MAX=4000;
-let shortGuest=null,shortExpiry=null;const shortHosts=new Map();
+let shortGuest=null,shortExpiry=null,shortRequestTimer=null;const shortHosts=new Map();
 let chatTarget='all',chatSending=false,typingAt=0;
 const chatTargets=()=>chatTarget==='all'?[...peers.values()].filter(p=>p.key):[peers.get(chatTarget)].filter(p=>p?.key);
 const chatVisible=()=>!$('chat-screen').hidden;
@@ -99,9 +99,21 @@ function bytes(n){return n>=1048576?(n/1048576).toFixed(1)+' MiB':n>=1024?(n/102
 function button(text,fn,cls='secondary'){const b=el('button',text,cls);b.onclick=fn;return b}
 async function copy(text){try{if(isNative)await nativeCall('copy',{text});else await navigator.clipboard.writeText(text);notice('Copied to clipboard.')}catch{const tmp=el('textarea');tmp.value=text;document.body.appendChild(tmp);tmp.select();try{if(!document.execCommand('copy'))throw Error();notice('Copied to clipboard.')}catch{notice('Clipboard permission unavailable. Select and copy manually.')}tmp.remove()}}
 function shortCodeOf(value){const plain=value.trim().toUpperCase().replace(/[ -]/g,'');return /^[0-9A-HJKMNP-TV-Z]{4}$/.test(plain)?plain:null}
-function resetShort(){shortGuest=null;shortHosts.clear();clearTimeout(shortExpiry);$('short-pair-info').textContent='For manual pairing. Verify the device before approving.';$('short-pair-details').hidden=true;$('short-pair-code').textContent='';$('short-pair-pin').textContent='';$('pair-pin').value='';$('pair-pin-row').hidden=true;$('pair-confirm').hidden=true;$('pair-confirm').replaceChildren()}
+function resetShort(){shortGuest=null;shortHosts.clear();clearTimeout(shortExpiry);clearTimeout(shortRequestTimer);shortRequestTimer=null;$('short-pair-generate').disabled=false;$('short-pair-info').textContent='For manual pairing. Verify the device before approving.';$('short-pair-details').hidden=true;$('short-pair-code').textContent='';$('short-pair-pin').textContent='';$('pair-pin').value='';$('pair-pin-row').hidden=true;$('pair-confirm').hidden=true;$('pair-confirm').replaceChildren()}
+function requestShortCode(){
+ // Never leave the previous (possibly invalidated) code visible while
+ // waiting for the server to return the current short invitation.
+ const button=$('short-pair-generate');if(button.disabled)return;
+ clearTimeout(shortExpiry);$('short-pair-details').hidden=true;
+ $('short-pair-code').textContent='';$('short-pair-pin').textContent='';
+ $('short-pair-info').textContent='Generating room code and PIN…';button.disabled=true;
+ try{
+  send('short-create');shortRequestTimer=setTimeout(()=>{button.disabled=false;$('short-pair-info').textContent='No response yet. Generate a new code or use the full invite.'},10000);
+ }catch(e){button.disabled=false;$('short-pair-info').textContent='Could not generate code. Try again.';notice(e.message)}
+}
 function displayShortCode(code,pin,seconds){
  if(!shortCodeOf(code)||!/^\d{4}$/.test(pin))return;
+ clearTimeout(shortRequestTimer);shortRequestTimer=null;$('short-pair-generate').disabled=false;
  $('short-pair-code').textContent=code;$('short-pair-pin').textContent=pin;$('short-pair-details').hidden=false;
  $('short-pair-info').textContent='One-time code + PIN · valid for '+seconds+' seconds. Compare verification numbers on both devices.';
  clearTimeout(shortExpiry);shortExpiry=setTimeout(()=>{$('short-pair-details').hidden=true;$('short-pair-info').textContent='Code expired. Generate a new one.'},seconds*1000);
@@ -142,7 +154,7 @@ async function handleShortKey(d){
     const trust=pendingTrust.get(ctx.id);
     if(ctx.remember&&trust?.verified){try{await nativeCall('device-remember',{pub:trust.pub,challenge:trust.challenge,signature:trust.signature,name:trust.name});await renderTrustList()}catch{notice('Device approval succeeded, but remembering failed.')}}
     if(shortHosts.get(ctx.id)!==ctx)return;
-    send('approve',ctx.id);shortHosts.delete(ctx.id);pendingTrust.delete(ctx.id);requests.delete(ctx.id);renderRequests();send('short-create')}catch{notice('Short pairing verification failed. Decline and try again.')}
+    send('approve',ctx.id);shortHosts.delete(ctx.id);pendingTrust.delete(ctx.id);requests.delete(ctx.id);renderRequests();requestShortCode()}catch{notice('Short pairing verification failed. Decline and try again.')}
  }else if(shortGuest){
   const g=shortGuest;if(d.from!==g.host)return;
   if(typeof d.payload?.pub==='string'&&!g.key){
@@ -268,7 +280,7 @@ async function announce(p){if(p.announced||!me||!identity)return;p.announced=tru
 async function handleServer(d){
  switch(d.t){
  case 'welcome':
-  me=d.id;host=d.host;if(shortGuest){if(!secret||!material||!identity){clearRoom();notice('Pairing was not verified.');return}shortGuest=null;$('pair-confirm').hidden=true;$('pair-confirm').replaceChildren()}$('setup').hidden=true;$('waiting').hidden=true;$('room').hidden=false;document.body.classList.add('in-room');$('inbox-jump').hidden=false;$('invite').hidden=!host;state('Private room',true);if(host){renderInvite();send('short-create')}renderPeers();break;
+  me=d.id;host=d.host;if(shortGuest){if(!secret||!material||!identity){clearRoom();notice('Pairing was not verified.');return}shortGuest=null;$('pair-confirm').hidden=true;$('pair-confirm').replaceChildren()}$('setup').hidden=true;$('waiting').hidden=true;$('room').hidden=false;document.body.classList.add('in-room');$('inbox-jump').hidden=false;$('invite').hidden=!host;state('Private room',true);if(host){renderInvite();requestShortCode()}renderPeers();break;
  case 'pending':$('waiting-title').textContent='Waiting for approval…';$('waiting-detail').textContent='The room host needs to approve your device.';pendingGuestId=d.id;if(shortGuest&&d.short){Object.assign(shortGuest,{id:d.id,room:d.room,host:d.hostId});state('Compare verification number');}else state('Awaiting host approval');break;
  case 'short-code':displayShortCode(d.code,d.pin,d.expiresIn);break;
  case 'short-key':await handleShortKey(d);break;
@@ -684,7 +696,7 @@ $('code').addEventListener('input',()=>{$('pair-pin-row').hidden=!shortCodeOf($(
 $('pair-pin').addEventListener('input',()=>{$('pair-pin').value=$('pair-pin').value.replace(/[^0-9]/g,'').slice(0,4)});
 for(const id of ['code','pair-pin'])$(id).addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();setup(false)}});
 $('inbox-jump').onclick=()=>{if(window.DropBridgeLayout)showInbox();else $('transfers').scrollIntoView({behavior:'smooth',block:'start'})};$('create').onclick=()=>setup(true);$('join').onclick=()=>setup(false);$('cancel-join').onclick=clearRoom;$('leave').onclick=clearRoom;
-$('short-pair-generate').onclick=()=>{try{send('short-create')}catch(e){notice(e.message)}};$('copy-invite').onclick=()=>copy(inviteLink());$('copy-code').onclick=()=>copy(secret);$('show-code').onclick=()=>{const p=$('phrase');p.hidden=!p.hidden;p.textContent=p.hidden?'':secret;$('show-code').textContent=p.hidden?'Show full invite code':'Hide full invite code'};
+$('short-pair-generate').onclick=requestShortCode;$('copy-invite').onclick=()=>copy(inviteLink());$('copy-code').onclick=()=>copy(secret);$('show-code').onclick=()=>{const p=$('phrase');p.hidden=!p.hidden;p.textContent=p.hidden?'':secret;$('show-code').textContent=p.hidden?'Show full invite code':'Hide full invite code'};
 $('all').onclick=()=>{for(const p of peers.values())if(p.key)selection.add(p.id);renderPeers()};$('none').onclick=()=>{selection.clear();renderPeers()};
 $('send-text').onclick=sendText;$('send-files').onclick=sendFiles;
 $('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();sendText()}});

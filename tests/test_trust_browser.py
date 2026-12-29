@@ -68,6 +68,9 @@ try:
     g.locator("#leave").click();g.locator("#setup").wait_for()
     # First-time short pairing can remember a verified device, but still
     # requires both users to compare/confirm the SAS.
+    # Wait for the current code to be displayed, then wait for the
+    # refreshed code after clicking (the UI hides old credentials while pending).
+    h.locator("#short-pair-details").wait_for()
     h.locator("#short-pair-generate").click()
     h.locator("#short-pair-details").wait_for()
     short=h.locator("#short-pair-code").inner_text();pin=h.locator("#short-pair-pin").inner_text()
@@ -82,6 +85,7 @@ try:
     g.locator("#leave").click();g.locator("#setup").wait_for()
     # Remembered short join does not need a second host click. The guest
     # still compares the displayed SAS before receiving the room secret.
+    h.locator("#short-pair-details").wait_for()
     h.locator("#short-pair-generate").click();h.locator("#short-pair-details").wait_for()
     short=h.locator("#short-pair-code").inner_text();pin=h.locator("#short-pair-pin").inner_text()
     g.goto(UPSTREAM);g.locator("#device").fill("Guest");g.locator("#remember-join").check()
@@ -103,6 +107,7 @@ try:
     h.get_by_role("button",name="Approve & remember").click();n.locator("#room").wait_for()
     n.locator("#leave").click();n.locator("#setup").wait_for()
     native_request();n.locator("#room").wait_for(timeout=20000)
+    h.get_by_text("LAN relay ready",exact=True).wait_for();n.get_by_text("LAN relay ready",exact=True).wait_for()
     # Real encrypted file through the local-only relay, past the 50 MiB
     # public relay cap. Both ends use bundled Windows UI via local proxies.
     data=bytes(range(256))*(64*1024*1024//256)

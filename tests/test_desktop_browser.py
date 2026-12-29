@@ -93,6 +93,9 @@ try:
         if os.environ.get("DROPBRIDGE_PREVIEW_DIR"):m.screenshot(path=str(Path(os.environ["DROPBRIDGE_PREVIEW_DIR"])/"mobile-join.png"),full_page=True)
         m.locator("#invite-join").click()
         h.locator("#requests").get_by_role("button",name="Approve").click();m.locator("#room").wait_for()
+        # A room welcome is not yet an authenticated peer connection.
+        h.get_by_text("Encrypted relay ready",exact=True).wait_for()
+        m.get_by_text("Encrypted relay ready",exact=True).wait_for(state="attached")
         h.locator("#text").fill("QR phone pairing test");h.locator("#text").press("Enter")
         m.get_by_text("QR phone pairing test",exact=True).wait_for()
         m.locator("#leave").click();m.locator("#setup").wait_for();mobile.close()

@@ -1,0 +1,42 @@
+import {bytesToB64,b64ToBytes,utf8,digest} from './crypto.js';
+const challengeText=c=>'DropBridge/device/v1|'+c.room+'|'+c.guest+'|'+c.host+'|'+c.nonce+(c.pair?'|short|'+c.pair:'');
+const validChallenge=c=>c&&/^[a-f0-9]{64}$/.test(c.room)&&/^[a-f0-9]{24}$/.test(c.guest)&&/^[a-f0-9]{24}$/.test(c.host)&&c.guest!==c.host&&/^[A-Za-z0-9_-]{22}$/.test(c.nonce)&&(!c.pair||/^[A-Za-z0-9_-]{87}$/.test(c.pair));
+function openDB(){
+ return new Promise((resolve,reject)=>{
+  const r=indexedDB.open('DropBridge-device-v1',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('identity');
+  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+ });
+}
+function read(db){
+ return new Promise((resolve,reject)=>{
+  const req=db.transaction('identity','readonly').objectStore('identity').get('key');
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ });
+}
+function put(db,value){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('identity','readwrite');tx.objectStore('identity').put(value,'key');
+  tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+ });
+}
+let identityPromise=null;
+export function browserDevice(){
+ if(!identityPromise)identityPromise=(async()=>{
+  const db=await openDB();
+  try{
+   let key=await read(db);
+   if(!key){
+    key=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+    await put(db,key);
+   }
+   const pub=bytesToB64(new Uint8Array(await crypto.subtle.exportKey('raw',key.publicKey)));
+   const id=Array.from(await digest(b64ToBytes(pub)),b=>b.toString(16).padStart(2,'0')).join('');
+   return {pub,id,sign:async c=>{
+    if(!validChallenge(c))throw Error('Invalid device challenge');
+    return bytesToB64(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key.privateKey,utf8(challengeText(c)))));
+   }};
+  }finally{db.close()}
+ })().catch(e=>{identityPromise=null;throw e});
+ return identityPromise;
+}

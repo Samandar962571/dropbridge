@@ -19,7 +19,7 @@ MAX_ROOMS = 100
 # runs out. Quotas pace the existing bounded stream; the server never queues a
 # complete file. The shared rate also limits load across rooms.
 MIB = 1024 * 1024
-RELAY_FILE_LIMIT = 50 * MIB
+RELAY_FILE_LIMIT = (256 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 50) * MIB
 RELAY_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_BYTES_PER_MINUTE", str(120 * MIB))))
 RELAY_GLOBAL_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_GLOBAL_BYTES_PER_MINUTE", str(480 * MIB))))
 RELAY_SENDER_BURST = 2 * MIB
@@ -226,15 +226,17 @@ async def websocket(request):
             if not room or len(room["members"])>=MAX_PEERS:
                 room=None;await send(ws,{"t":"error","message":"Room unavailable or full."});return ws
             member["short"]=short
+            if short:member["short_pub"]=guest_pub
+            member["device_pub"]=guest_public_key(data.get("devicePub"))
             room["members"][pid]=member
             if short:
                 # Consume after admission, not after an incorrect lookup.
                 drop_short_code(room)
                 await send(ws,{"t":"pending","id":pid,"room":rid,"hostId":room["host"],"short":True})
-                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],"short":True,"pub":guest_pub})
+                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],"short":True,"pub":guest_pub,**({"devicePub":member["device_pub"]} if member["device_pub"] else {})})
             else:
                 await send(ws,{"t":"pending","id":pid})
-                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"]})
+                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],**({"devicePub":member["device_pub"]} if member["device_pub"] else {})})
         async for msg in ws:
             now=time.monotonic()
             while recent and recent[0]<now-1: recent.popleft()
@@ -266,6 +268,21 @@ async def websocket(request):
                 if isinstance(payload,dict) and set(payload)=={"ready"} and isinstance(payload["ready"],str) and 0<len(payload["ready"])<=20000:
                     member["short_ready"]=True
                     await send(dest["ws"],{"t":"short-key","from":pid,"payload":payload})
+                continue
+            # Device proof is a bounded, host-to-pending-guest exchange.
+            # It never grants admission itself: only the host can approve.
+            if t=="trust-challenge" and pid==room["host"] and member["approved"] and dest and not dest["approved"] and dest.get("device_pub"):
+                payload=d.get("payload")
+                expected={"room","guest","host","nonce"}|({"pair"} if dest.get("short") else set())
+                if isinstance(payload,dict) and set(payload)==expected and payload["room"]==room["id"] and payload["guest"]==target and payload["host"]==pid and payload.get("pair")==dest.get("short_pub") and isinstance(payload["nonce"],str) and re.fullmatch(r"[A-Za-z0-9_-]{22}",payload["nonce"]):
+                    dest["device_challenge"]=payload
+                    await send(dest["ws"],{"t":t,"from":pid,"payload":payload})
+                continue
+            if t=="trust-proof" and not member["approved"] and member.get("device_pub") and target==room["host"] and dest and dest["approved"]:
+                payload=d.get("payload")
+                if isinstance(payload,dict) and set(payload)=={"challenge","signature"} and payload["challenge"]==member.get("device_challenge") and isinstance(payload["signature"],str) and re.fullmatch(r"[A-Za-z0-9_-]{86}",payload["signature"]):
+                    member.pop("device_challenge",None)
+                    await send(dest["ws"],{"t":t,"from":pid,"payload":payload})
                 continue
             if not member["approved"]: continue
             if t=="short-create" and pid==room["host"]:
@@ -328,8 +345,8 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":"1.4.0","rooms":len(ROOMS)})
-async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT})
+async def health(request): return web.json_response({"ok":True,"version":"2.0.1-preview","rooms":len(ROOMS)})
+async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT,"lanMode":os.getenv("DROPBRIDGE_LAN_MODE")=="1"})
 def make_app():
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)
     app[RELAY_PACER] = BytePacer(RELAY_GLOBAL_BYTES_PER_MINUTE, RELAY_GLOBAL_BURST)

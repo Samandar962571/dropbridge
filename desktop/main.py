@@ -102,7 +102,7 @@ def main():
         windll.user32.MessageBoxW(None,"DropBridge is already running. Open it from the system tray.","DropBridge",0x40)
         windll.kernel32.CloseHandle(c_void_p(mutex));return
     service=LocalService(Clipboard(pyperclip),identity=DeviceIdentity())
-    tray_ready=threading.Event();quitting=threading.Event();icon=None
+    tray_ready=threading.Event();quitting=threading.Event();view_loaded=threading.Event();icon=None
     try:
         url=service.start()
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"]=True
@@ -118,6 +118,17 @@ def main():
             if quitting.is_set() or not tray_ready.is_set():return True
             window.hide();return False
         window.events.closing+=closing
+        def loaded():view_loaded.set()
+        window.events.loaded+=loaded
+        def clipboard_wake():
+            # WebView2 can throttle timers while minimized or occluded.
+            # Wake only the trusted bundled view while clipboard consent is
+            # active; content never travels through injected JS or is logged.
+            while not quitting.wait(1):
+                if not view_loaded.is_set() or not (service.clipboard.send or service.clipboard.receive):continue
+                try:window.evaluate_js("if (typeof window.DropBridgeClipboardWake === 'function') window.DropBridgeClipboardWake(); null;")
+                except Exception:pass
+        threading.Thread(target=clipboard_wake,daemon=True,name="DropBridge clipboard wake").start()
         from desktop.proxy import ROOT
         png=Image.open(ROOT/"dropbridge.png").convert("RGBA")
         icon=pystray.Icon("DropBridge",png,"DropBridge · right-click for controls",menu=pystray.Menu(
@@ -131,6 +142,7 @@ def main():
         windll.user32.MessageBoxW(None,"DropBridge could not open. Make sure Microsoft Edge WebView2 Runtime is installed. If this persists, report the issue to the project.","DropBridge",0x10)
         raise
     finally:
+        quitting.set()
         if icon:icon.stop()
         service.stop()
         windll.kernel32.CloseHandle(c_void_p(mutex))

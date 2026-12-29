@@ -61,6 +61,19 @@ class Tests(unittest.TestCase):
         self.assertTrue(c.write_auto("remote ordinary text"));self.assertIsNone(c.poll()["text"])
         c.pause();b.copy("private after pause");self.assertIsNone(c.poll()["text"])
         self.assertFalse(c.write_auto("remote text"))
+    def test_single_words_are_explicitly_opt_in(self):
+        self.assertFalse(safe_auto_text("requirements"))
+        self.assertTrue(safe_auto_text("requirements",True))
+        for value in ("123456","PJEX8X","password","x"*36,"-----BEGIN PRIVATE KEY-----"):
+            self.assertFalse(safe_auto_text(value,True),value)
+        backend=MemoryClipboard("old text");clipboard=Clipboard(backend)
+        clipboard.configure(True,True)
+        backend.copy("requirements");self.assertTrue(clipboard.poll()["skipped"])
+        clipboard.configure(True,True,True)
+        backend.copy("google");self.assertEqual(clipboard.poll()["text"],"google")
+        self.assertTrue(clipboard.write_auto("requirements"));self.assertIsNone(clipboard.poll()["text"])
+        clipboard.pause();clipboard.configure(True,True)
+        backend.copy("google");self.assertTrue(clipboard.poll()["skipped"])
     def test_sensitive(self):
         for x in ("123456","my password is abc","-----BEGIN PRIVATE KEY-----","https://example.com/?token=123","https://example.com/#join=abc","https://user:pw@example.com","longopaque1234567890123456789012345","singleword",""):
             self.assertFalse(safe_auto_text(x),x)

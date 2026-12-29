@@ -91,8 +91,8 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
                 raise ValueError()
             if action=="pause":clipboard.pause();return web.json_response(clipboard.status())
             if action=="configure":
-                if not isinstance(data.get("send"),bool) or not isinstance(data.get("receive"),bool):raise ValueError()
-                return web.json_response(clipboard.configure(data["send"],data["receive"]))
+                if not isinstance(data.get("send"),bool) or not isinstance(data.get("receive"),bool) or not isinstance(data.get("allowSingleWords",False),bool):raise ValueError()
+                return web.json_response(clipboard.configure(data["send"],data["receive"],data.get("allowSingleWords",False)))
             if action=="poll":return web.json_response(clipboard.poll())
             if action=="paste":
                 value=clipboard.backend.paste()

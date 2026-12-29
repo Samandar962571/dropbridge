@@ -8,7 +8,7 @@ const nativeBase=document.querySelector('meta[name="dropbridge-native-base"]')?.
 const isNative=!!nativeToken;
 const nativeMode=document.querySelector('meta[name="dropbridge-native-mode"]')?.content||'';
 const PUBLIC_BASE='https://dropbridge-6oq8.onrender.com';
-let nativeSendPeers=new Set(),nativeReceivePeers=new Set(),nativePolling=false,nativeEpoch=0,nativeControl=Promise.resolve();
+let nativeSendPeers=new Set(),nativeReceivePeers=new Set(),nativePolling=false,nativeEpoch=0,nativeControl=Promise.resolve(),nativeConfiguring=0;
 let joinIdentity=null,pendingGuestId=null,allowRememberedAuto=true;
 const pendingTrust=new Map();
 async function nativeCall(action,options={}){
@@ -331,7 +331,7 @@ function renderPeers(){const list=$('peer-list'),targets=$('recipient-list');lis
  const label=el('label',undefined,'recipient'),c=el('input');c.type='checkbox';c.checked=selection.has(p.id);c.disabled=!p.key;c.onchange=()=>{if(c.checked)selection.add(p.id);else selection.delete(p.id);enable()};label.append(c,el('span',p.name));targets.append(label)}
  if(!peers.size)targets.append(el('small','Invite another device first.'));enable();updateRoomMode();refreshChatTargets();
 }
-function enable(){$('send-text').disabled=textSending||!selected().length;$('send-files').disabled=!selected().length||!files.length}
+function enable(){$('send-text').disabled=textSending||!selected().length;$('send-clipboard').disabled=textSending||!selected().length;$('send-files').disabled=!selected().length||!files.length}
 function closeRTC(p){
  clearTimeout(p.localTimer);clearTimeout(p.retryTimer);p.localTimer=p.retryTimer=null;
  const dc=p.dc,pc=p.pc;p.dc=null;p.pc=null;p.network=null;
@@ -439,11 +439,11 @@ function transferCard(title,subtitle){if($('transfers').children.length>=MAX_INB
 }
 function idFor(p,id){return p.id+':'+id}
 function validId(id){return typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)}
-async function sendText(){
- const text=$('text').value;if(textSending)return;if(!text.trim())return notice('Enter some text first.');
+async function sendText(clipboard=false){
+ const text=$('text').value;if(textSending)return;if(!text.trim()){if(clipboard===true){$('text').focus();return notice('Paste clipboard or type the text first, then send it as clipboard.')}return notice('Enter some text first.');}
  const targets=selected();if(!targets.length)return notice('Select recipients.');
  const g=generation;textSending=true;enable();
- const sent=await sendTextPayload(text,targets,false);
+ const sent=await sendTextPayload(text,targets,clipboard===true);
  if(g!==generation)return;textSending=false;if(sent.every(Boolean)&&$('text').value===text)$('text').value='';else if(sent.some(Boolean)&&!sent.every(Boolean))notice('Sent to some recipients. Draft kept for the others.');enable();
 }
 async function sendTextPayload(text,targets,clipboard){
@@ -630,7 +630,7 @@ async function handlePacket(p,m,route){
   const x=transferCard((m.clipboard===true?'Clipboard from ':'Text from ')+p.name,'Encrypted message');x.card.insertBefore(el('pre',m.text),x.actions);x.set('Received');x.actions.append(button('Copy',()=>copy(m.text)));
   try{const url=new URL(m.text.trim());if(['https:','http:'].includes(url.protocol)){const a=el('a','Open link ↗');a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';x.actions.append(a)}}catch{}
   if(isNative&&m.clipboard===true&&nativeReceivePeers.has(p.id)&&selection.has(p.id)){
-   try{const result=await nativeCall('receive',{text:m.text});if(result.copied)x.set('Copied to Windows clipboard ✓')}catch{}
+   try{const result=await nativeCall('receive',{text:m.text});x.set(result.copied?'Copied to Windows clipboard ✓':'Received · auto-copy skipped. Tap Copy if intended.')}catch{x.set('Received · Windows clipboard busy. Tap Copy.')}
   }
   x.card.dataset.done='1';notice('New text received from '+p.name+'. Open Inbox.');showInbox();await packet(p,{t:'received',id:m.id});break;
  }
@@ -698,7 +698,7 @@ for(const id of ['code','pair-pin'])$(id).addEventListener('keydown',e=>{if(e.ke
 $('inbox-jump').onclick=()=>{if(window.DropBridgeLayout)showInbox();else $('transfers').scrollIntoView({behavior:'smooth',block:'start'})};$('create').onclick=()=>setup(true);$('join').onclick=()=>setup(false);$('cancel-join').onclick=clearRoom;$('leave').onclick=clearRoom;
 $('short-pair-generate').onclick=requestShortCode;$('copy-invite').onclick=()=>copy(inviteLink());$('copy-code').onclick=()=>copy(secret);$('show-code').onclick=()=>{const p=$('phrase');p.hidden=!p.hidden;p.textContent=p.hidden?'':secret;$('show-code').textContent=p.hidden?'Show full invite code':'Hide full invite code'};
 $('all').onclick=()=>{for(const p of peers.values())if(p.key)selection.add(p.id);renderPeers()};$('none').onclick=()=>{selection.clear();renderPeers()};
-$('send-text').onclick=sendText;$('send-files').onclick=sendFiles;
+$('send-text').onclick=()=>sendText(false);$('send-clipboard').onclick=()=>sendText(true);$('send-files').onclick=sendFiles;
 $('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();sendText()}});
 $('chat-open').onclick=openChat;$('chat-back').onclick=closeChat;$('chat-send').onclick=sendChat;
 $('chat-input').maxLength=CHAT_TEXT_MAX;$('chat-input').addEventListener('input',typingChat);
@@ -736,9 +736,10 @@ setInterval(()=>{for(const x of incoming.values())if(x.accepted&&!x.done){
 }},1000);
 function nativeControlCall(action,options={}){const task=nativeControl.then(()=>nativeCall(action,options));nativeControl=task.catch(()=>{});return task}
 function resetNativeSync(){
- nativeEpoch++;nativeSendPeers.clear();nativeReceivePeers.clear();
+ nativeEpoch++;nativeConfiguring=0;nativeSendPeers.clear();nativeReceivePeers.clear();
  if($('native-send'))$('native-send').checked=false;
  if($('native-receive'))$('native-receive').checked=false;
+ if($('native-words'))$('native-words').checked=false;
  if($('native-status'))$('native-status').textContent='Clipboard sync paused';
  nativeControlCall('pause').catch(()=>{});
 }
@@ -746,32 +747,34 @@ async function configureNativeSync(){
  const g=generation,epoch=++nativeEpoch,targets=selected();
  const sendOn=$('native-send').checked,receiveOn=$('native-receive').checked;
  if((sendOn||receiveOn)&&!targets.length){resetNativeSync();notice('Select trusted recipients before enabling clipboard sync.');return}
+ nativeConfiguring=epoch;$('native-status').textContent='Enabling clipboard sync…';
  // An explicit toggle authorizes the selected devices at this moment only.
  // Adding a new recipient later never silently expands this permission.
  if(!sendOn)nativeSendPeers.clear();else if(!nativeSendPeers.size)nativeSendPeers=new Set(targets.map(p=>p.id));
  if(!receiveOn)nativeReceivePeers.clear();else if(!nativeReceivePeers.size)nativeReceivePeers=new Set(targets.map(p=>p.id));
  try{
-  const status=await nativeControlCall('configure',{send:sendOn,receive:receiveOn});
+  const status=await nativeControlCall('configure',{send:sendOn,receive:receiveOn,allowSingleWords:$('native-words').checked});
   if(g!==generation||epoch!==nativeEpoch)return
-  $('native-status').textContent=status.send||status.receive?'Enabled for selected trusted devices · room only':'Clipboard sync paused';
- }catch{if(epoch===nativeEpoch){resetNativeSync();notice('Windows clipboard unavailable. Try again.')}}
+  $('native-status').textContent=status.send?'Enabled · copy new ordinary text now':status.receive?'Enabled · waiting for incoming clipboard messages':'Clipboard sync paused';
+ }catch{if(epoch===nativeEpoch){resetNativeSync();$('native-status').textContent='Clipboard unavailable. Re-enable after copying ordinary text.';notice('Windows clipboard unavailable. Try again.')}}
+ finally{if(nativeConfiguring===epoch)nativeConfiguring=0}
 }
 async function pollNativeClipboard(){
- if(nativePolling||!me||(!nativeSendPeers.size&&!nativeReceivePeers.size))return;
+ if(nativePolling||nativeConfiguring||!me||(!nativeSendPeers.size&&!nativeReceivePeers.size))return;
  nativePolling=true;const g=generation,epoch=nativeEpoch;
  try{
   const status=await nativeCall(nativeSendPeers.size&&selected().some(p=>nativeSendPeers.has(p.id))?'poll':'status');
   if(g!==generation||epoch!==nativeEpoch)return;
   if(!status.send&&nativeSendPeers.size){nativeSendPeers.clear();$('native-send').checked=false}
   if(!status.receive&&nativeReceivePeers.size){nativeReceivePeers.clear();$('native-receive').checked=false}
-  if(!status.send&&!status.receive)$('native-status').textContent='Clipboard sync paused';
-  if(status.skipped)$('native-status').textContent='Sensitive or unsupported clipboard text skipped; use manual send if intended.';
+  if(!status.send&&!status.receive){$('native-status').textContent='Clipboard sync paused';$('native-words').checked=false;}
+  if(status.skipped)$('native-status').textContent='Skipped single word, code, unsupported text or possible secret. Review the single-word option or send manually.';
   const targets=selected().filter(p=>nativeSendPeers.has(p.id));
   if(status.send&&status.text&&targets.length){
-   await sendTextPayload(status.text,targets,true);
-   if(g===generation)$('native-status').textContent='Latest clipboard text sent · room only';
+   const sent=await sendTextPayload(status.text,targets,true);
+   if(g===generation&&epoch===nativeEpoch)$('native-status').textContent=sent.every(Boolean)?'Latest clipboard text sent · check recipient Transfers':'Clipboard delivery failed. Paste and Send as clipboard to retry.';
   }
- }catch{if(g===generation)$('native-status').textContent='Clipboard unavailable; retrying'}
+ }catch{if(g===generation&&epoch===nativeEpoch)$('native-status').textContent='Clipboard unavailable; retrying'}
  finally{nativePolling=false}
 }
 $('remember-join').addEventListener('change',async()=>{
@@ -812,7 +815,12 @@ if(isNative){
  $('native-clipboard').hidden=false;
  $('native-send').addEventListener('change',configureNativeSync);
  $('native-receive').addEventListener('change',configureNativeSync);
+ $('native-words').addEventListener('change',configureNativeSync);
  $('native-pause').onclick=resetNativeSync;
+ // A native wake also requests a poll while WebView2's visible-page timer is throttled.
+ window.DropBridgeClipboardWake=()=>{pollNativeClipboard().catch(()=>{})};
  setInterval(pollNativeClipboard,1000);
+ document.addEventListener('visibilitychange',window.DropBridgeClipboardWake);
+ window.addEventListener('focus',window.DropBridgeClipboardWake);
 }
 const configReady=fetch('/config').then(r=>r.json()).then(c=>{config=c;if(capHint)capHint.textContent='Up to '+bytes(MAX_RECEIVE)+' direct · '+bytes(Math.min(MAX_RELAY,config.relayFileLimit))+' relay'}).catch(()=>{});

@@ -1,4 +1,5 @@
 import asyncio, json, hashlib, unittest, sys
+from xml.etree import ElementTree
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
@@ -64,6 +65,36 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   r=await self.client.get('/config');self.assertEqual((await r.json())['relayFileLimit'],50*MIB)
   r=await self.client.get('/');self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
   self.assertEqual(r.headers['Cache-Control'],'no-store')
+
+ async def test_public_search_pages_and_crawler_files(self):
+  origin='https://dropbridge-6oq8.onrender.com'
+  for path in ('/','/guide'):
+   r=await self.client.get(path)
+   self.assertEqual(r.status,200)
+   self.assertTrue(r.content_type.startswith('text/html'))
+   self.assertNotIn('X-Robots-Tag',r.headers)
+   page=await r.text()
+   self.assertIn('<meta name="description"',page)
+   self.assertIn(f'<link rel="canonical" href="{origin}{path}">',page)
+   self.assertIn(f'<meta property="og:url" content="{origin}{path}">',page)
+   self.assertIn('<meta name="twitter:card"',page)
+   if path=='/': self.assertIn('href="/guide"',page)
+   else: self.assertIn('href="/"',page)
+  r=await self.client.get('/robots.txt')
+  self.assertEqual(r.status,200);self.assertEqual(r.content_type,'text/plain')
+  robots=await r.text()
+  self.assertIn('Sitemap: '+origin+'/sitemap.xml',robots)
+  self.assertNotIn('Disallow: /\n',robots)
+  for path in ('/health','/config','/ws'):self.assertIn('Disallow: '+path,robots)
+  r=await self.client.get('/sitemap.xml')
+  self.assertEqual(r.status,200);self.assertEqual(r.content_type,'application/xml')
+  xml=ElementTree.fromstring(await r.text())
+  urls={e.text for e in xml.findall('.//{http://www.sitemaps.org/schemas/sitemap/0.9}loc')}
+  self.assertEqual(urls,{origin+'/',origin+'/guide'})
+  for path in ('/health','/config','/assets/index.html','/assets/guide.html'):
+   r=await self.client.get(path);await r.read()
+   self.assertEqual(r.status,200);self.assertEqual(r.headers.get('X-Robots-Tag'),'noindex')
+  r=await self.client.get('/assets/style.css');self.assertEqual(r.status,200);await r.read()
 
  async def test_short_code_pending_scope_single_use_and_confirmation(self):
   room='c'*64;h=await self.socket('create',room,'Host')

@@ -1,6 +1,10 @@
 # DropBridge 🔗
 
-Private cross-device sharing without creating an account. **V1.3 web app** — a shared protocol foundation for future Android and Windows clients.
+DropBridge is an open-source browser file-sharing app for sending files, links and text between phones and computers — without an account. Pair devices in temporary invite-only rooms using QR invitations or a room code and PIN. Direct sharing is preferred when supported, with an encrypted relay fallback.
+
+**[Open DropBridge](https://dropbridge-6oq8.onrender.com/) · [File sharing and pairing guide](https://dropbridge-6oq8.onrender.com/guide)**
+
+**V1.3 web app** — a shared protocol foundation for future Android and Windows clients. Native applications are not yet available.
 
 ## What works in V1.3
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f4">
+  <title>How to Transfer Files Between Phone and PC | DropBridge Guide</title>
+  <meta name="description" content="Learn to send files, text and links from Android or iPhone to a computer using DropBridge. Understand QR pairing, direct sharing, file limits and troubleshooting.">
+  <link rel="canonical" href="https://dropbridge-6oq8.onrender.com/guide">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="DropBridge">
+  <meta property="og:title" content="How to transfer files between a phone and PC">
+  <meta property="og:description" content="A practical guide to browser-based file sharing, room pairing, file-size limits and connection troubleshooting.">
+  <meta property="og:url" content="https://dropbridge-6oq8.onrender.com/guide">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="How to transfer files between a phone and PC">
+  <meta name="twitter:description" content="Learn how to use DropBridge, pair devices and understand direct and relay transfer limits.">
+  <script src="/assets/theme.js"></script>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="brand"><span class="logo" aria-hidden="true">⇄</span>DropBridge</a>
+      <span class="status">File sharing guide</span>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false"><span id="theme-label">Dark</span><span id="theme-icon" aria-hidden="true">◐</span></button>
+    </div>
+  </header>
+  <main class="guide-content">
+    <div class="intro">
+      <h1>How to transfer files between a phone and PC</h1>
+      <p>DropBridge is an open-source browser app for sharing files, text and links. You can connect two devices, such as an Android phone and a Windows laptop, or create a temporary room with up to eight connected devices.</p>
+    </div>
+    <nav class="guide-nav" aria-label="On this page">
+      <a href="#transfer">Start a transfer</a>
+      <a href="#network">Direct vs relay</a>
+      <a href="#limits">File size</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#troubleshooting">Troubleshooting</a>
+    </nav>
+    <section id="transfer">
+      <h2>Send a file from a phone to a computer</h2>
+      <ol>
+        <li>Open <a href="/">DropBridge</a> on the receiving computer and create a room. Use a device name you recognize.</li>
+        <li>Scan the room's QR code with the other device or open the full invite link. Alternatively, open DropBridge on that device, enter the four-character room code and the four-digit PIN, then compare the verification digits on both screens. Room codes and PINs expire; create a new one if needed.</li>
+        <li>Check the device and approve it in the host's room. Do not approve an unexpected device.</li>
+        <li>Select the recipient, choose files, then tap <strong>Send selected files</strong>. The receiving device can accept and download the files. Keep both browser sessions open until the transfer completes.</li>
+      </ol>
+      <p>The same process works from computer to phone or between computers. You can paste a URL or type text instead of choosing files; the separate room chat supports group and individual messages.</p>
+    </section>
+    <section id="network">
+      <h2>Do the devices need to be on the same Wi-Fi?</h2>
+      <p>No particular Wi-Fi setup is required to try pairing, but both browsers must reach the signaling server. DropBridge checks whether a direct WebRTC connection is possible. A reachable local network often makes this easier, although hotspot and router isolation can still prevent it. If direct transfer is not available, DropBridge may send encrypted data through the server's relay.</p>
+      <p>Check the device's connection label. Local or direct mode can avoid transferring file data through the relay; relay performance depends on the server as well as the sender's and receiver's connections. DropBridge does not promise a particular transfer speed or direct connectivity on every network.</p>
+    </section>
+    <section id="limits">
+      <h2>How large a file can I send?</h2>
+      <p>Direct sharing supports up to 1 GiB when the receiving browser supports direct-to-disk saving. In-memory receiving is limited to 256 MiB on desktop and 128 MiB on mobile, subject to available memory. The server relay supports files up to 50 MiB, with bandwidth limits. Your browser may impose additional constraints.</p>
+      <p>You can choose up to 20 files per send, but keep device memory and disk space in mind. A stalled transfer can sometimes recover within the same room and browser session. Reloading the page or closing a room may require a fresh transfer.</p>
+    </section>
+    <section id="privacy">
+      <h2>What information does DropBridge store?</h2>
+      <p>No account is required. Rooms are temporary and invite-only. File and message payloads are encrypted, and the server does not persist uploaded files or a cloud message history. The server processes connection metadata; the optional STUN service also sees network metadata. The browser remembers your theme preference.</p>
+      <p>DropBridge is an early open-source project, not an independently audited security product. Trust the site operator and approve only devices you know. Never publish invitation links, codes or PINs publicly, and avoid sending passwords or other sensitive credentials.</p>
+    </section>
+    <section id="troubleshooting">
+      <h2>File transfer troubleshooting</h2>
+      <h3>The website takes time to open</h3>
+      <p>The free hosted service may pause when unused; allow it time to wake up. Keep the page open and try again if the first connection fails.</p>
+      <h3>Direct sharing does not work</h3>
+      <p>Keep both devices connected, try a different supported browser or network, and use Retry direct if shown. Some phone hotspots, routers and firewalls restrict device-to-device connections. Relay is a fallback, not a guaranteed fast path.</p>
+      <h3>Pairing or clipboard access fails</h3>
+      <p>Use the HTTPS version of DropBridge, check that you have the current invitation, and verify the joining device. Clipboard access can require a browser permission or a user action; manual copy and paste remains available.</p>
+      <h3>I am running the app locally</h3>
+      <p>Read the self-hosting instructions in the <a href="https://github.com/Samandar962571/dropbridge">DropBridge GitHub repository</a>. A raw LAN HTTP address may not meet your browser's secure-context requirements; localhost works for local development.</p>
+    </section>
+    <a class="guide-action" href="/">Open DropBridge</a>
+  </main>
+  <footer><span>DropBridge <span class="muted">· V1.3</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
+</body>
+</html>

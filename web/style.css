@@ -393,3 +393,23 @@ body:has(#chat-screen:not([hidden])) { overflow:hidden; }
 .pair-pin-row {display:flex;align-items:center;gap:10px;margin-top:12px}
 .pair-pin-row label {margin:0;white-space:nowrap}
 .pair-pin-row input {letter-spacing:.3em;min-width:0;max-width:130px;text-align:center}
+
+
+/* Public-facing information remains out of the connected room workspace. */
+.public-info { margin-top:28px; padding-top:24px; border-top:1px solid var(--line); }
+.in-room .public-info { display:none; }
+.public-info-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:24px; margin-bottom:6px; }
+.public-info-grid h3 { margin-bottom:5px; }
+.public-info p { font-size:14px; }
+.public-link { color:var(--accent); font-weight:650; text-underline-offset:3px; }
+.guide-nav { margin:0 0 20px; display:flex; flex-wrap:wrap; gap:14px; }
+.guide-content { max-width:800px; margin-inline:auto; }
+.guide-content .intro { padding-bottom:10px; }
+.guide-content section { padding:20px 0 8px; border-top:1px solid var(--line); }
+.guide-content section h2 { margin-bottom:10px; }
+.guide-content h3 { margin:18px 0 7px; }
+.guide-content li { margin:0 0 8px; color:var(--muted); }
+.guide-content a { color:var(--accent); text-underline-offset:3px; }
+.guide-content .guide-action { margin-top:22px; display:inline-block; color:#fff; background:var(--accent); text-decoration:none; font-weight:650; border-radius:7px; padding:11px 18px; }
+:root[data-theme="dark"] .guide-content .guide-action { color:#17261c; }
+@media(max-width:690px) { .public-info-grid { grid-template-columns:1fr; gap:4px; } .guide-content section { padding-top:17px; } }

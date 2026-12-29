@@ -4,12 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="theme-color" content="#f6f7f4">
-  <title>DropBridge — Device sharing</title>
+  <title>DropBridge – Send Files Between Phone &amp; PC | No Account</title>
+  <meta name="description" content="Send files, text and links between phones and computers in your browser. Create an invite-only room with QR pairing and no account. Direct sharing when supported.">
+  <link rel="canonical" href="https://dropbridge-6oq8.onrender.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DropBridge">
+  <meta property="og:title" content="DropBridge – Share files between devices">
+  <meta property="og:description" content="Send files, links and text from phone to computer or back. No account required; pair devices in a private browser room.">
+  <meta property="og:url" content="https://dropbridge-6oq8.onrender.com/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="DropBridge – Share files between devices">
+  <meta name="twitter:description" content="Send files, links and text between phones and computers with browser-based room invitations and no account.">
   <script src="/assets/theme.js"></script>
   <link rel="stylesheet" href="/assets/style.css">
   <script defer src="/assets/vendor/qrcode.js"></script>
   <script type="module" src="/assets/app.js"></script>
   <script defer src="/assets/layout.js"></script>
+<meta name="google-site-verification" content="iPu_-P5G_0KA2j4W1pwIghcn6VWC-fWPDHF-NxZvG3o">
 </head>
 <body>
   <header>
@@ -22,8 +33,8 @@
   </header>
   <main>
     <section class="intro">
-      <h1>Share between devices</h1>
-      <p>Send files, links and text to another device without an account.</p>
+      <h1>Share files between phones and computers</h1>
+      <p>Send files, links and text between devices in your browser, without an account.</p>
     </section>
     <div id="secure-warning" class="notice" hidden>Open DropBridge over HTTPS or localhost to use secure pairing.</div>
     <section id="setup" class="setup-panel card">
@@ -100,6 +111,16 @@
           <div id="transfers" aria-live="polite" aria-relevant="additions" aria-label="Transfer history"></div>
         </article>
       </div>
+    </section>
+    <section class="public-info" aria-labelledby="how-it-works">
+      <h2 id="how-it-works">How DropBridge works</h2>
+      <div class="public-info-grid">
+        <div><h3>1. Create a room</h3><p>Open DropBridge in a supported browser on your phone or computer. No account or native app is required.</p></div>
+        <div><h3>2. Pair your devices</h3><p>Share a QR code or invite link, or use a room code and PIN. Verify and approve the intended device.</p></div>
+        <div><h3>3. Send files and text</h3><p>Choose your recipients and send. Receivers can accept a file offer and download it, or use the chat feature.</p></div>
+      </div>
+      <p>DropBridge tries a direct device-to-device connection first, with an encrypted relay fallback where available. Direct transfers support up to 1 GiB with compatible disk saving; relay files are limited to 50 MiB. Actual limits and speed depend on your browser, device and connection.</p>
+      <a class="public-link" href="/guide">Read the file sharing and pairing guide →</a>
     </section>
     <div class="notice" id="notice" hidden role="status"></div>
   </main>

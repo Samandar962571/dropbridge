@@ -40,3 +40,34 @@ export function browserDevice(){
  })().catch(e=>{identityPromise=null;throw e});
  return identityPromise;
 }
+
+// Browser-local trust: store only public device fingerprints + display names.
+// A successful fresh signature is required before an identity is trusted.
+const FILE_TRUST_KEY='dropbridge-file-trust-v1';
+export async function verifyDevice(pub,c,signature){
+ try{
+  if(!validChallenge(c)||typeof pub!=='string'||! /^[A-Za-z0-9_-]{87}$/.test(pub)||typeof signature!=='string'||! /^[A-Za-z0-9_-]{86}$/.test(signature))return {valid:false};
+  const raw=b64ToBytes(pub),sig=b64ToBytes(signature);
+  if(raw.length!==65||sig.length!==64||bytesToB64(raw)!==pub||bytesToB64(sig)!==signature)return {valid:false};
+  const key=await crypto.subtle.importKey('raw',raw,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,sig,utf8(challengeText(c))))return {valid:false};
+  const id=Array.from(await digest(raw),b=>b.toString(16).padStart(2,'0')).join('');
+  return {valid:true,id,trusted:browserFileTrust().some(d=>d.id===id)};
+ }catch{return {valid:false}}
+}
+export function browserFileTrust(){
+ try{
+  const raw=JSON.parse(localStorage.getItem(FILE_TRUST_KEY)||'[]');
+  if(!Array.isArray(raw))return [];
+  return raw.filter(d=>typeof d?.id==='string'&&/^[a-f0-9]{64}$/.test(d.id)&&typeof d.name==='string').slice(0,100).map(d=>({id:d.id,name:d.name.slice(0,32)}))
+ }catch{return []}
+}
+export function browserRememberFileDevice(id,name){
+ if(!/^[a-f0-9]{64}$/.test(id)||typeof name!=='string')throw Error('Invalid device');
+ const records=browserFileTrust().filter(d=>d.id!==id);
+ if(records.length>=100)throw Error('Remembered devices full');
+ records.push({id,name:name.slice(0,32)});localStorage.setItem(FILE_TRUST_KEY,JSON.stringify(records));
+}
+export function browserForgetFileDevice(id){
+ localStorage.setItem(FILE_TRUST_KEY,JSON.stringify(browserFileTrust().filter(d=>d.id!==id)))
+}

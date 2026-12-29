@@ -61,7 +61,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   old=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(old)
   await old.send_json({'t':'create','room':'e'*64,'name':'old'})
   self.assertIn('Refresh',(await self.message(old,'error'))['message'])
-  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'2.0.2-preview')
+  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'2.1.0')
   r=await self.client.get('/config');self.assertEqual((await r.json())['relayFileLimit'],50*MIB)
   r=await self.client.get('/');self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
   self.assertEqual(r.headers['Cache-Control'],'no-store')
@@ -178,6 +178,86 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   s=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(s)
   await s.send_json({'t':'join-short','code':'ABCD','pin':'1234','pub':'B'+'a'*86,'name':'test','v':4})
   self.assertIn('Too many',(await self.message(s,'error'))['message'])
+
+ async def approved_resumable(self, h, room, name='Phone'):
+  g=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(g)
+  await g.send_json({'t':'join','room':room,'name':name,'resume':True,'v':4})
+  pending=await self.message(g,'pending')
+  self.assertNotIn('resumeToken',pending)
+  await self.message(h,'request')
+  await h.send_json({'t':'approve','to':pending['id']})
+  welcome=await self.message(g,'welcome')
+  self.assertEqual(welcome['id'],pending['id'])
+  self.assertRegex(welcome['resumeToken'],r'^[A-Za-z0-9_-]{43}$')
+  self.assertEqual(welcome['resumeGrace'],300)
+  await self.message(g,'roster');await self.message(h,'roster')
+  return g,welcome
+ async def resume_socket(self,room,previous,token,kind='resume'):
+  g=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(g)
+  await g.send_json({'t':kind,'room':room,'peer':previous,'token':token,'v':4})
+  return g
+ async def test_approved_resume_rotates_token_fresh_peer_and_rejects_replays(self):
+  room='1'*64;h=await self.socket('create',room,'Host')
+  hid=(await self.message(h,'welcome'))['id'];await self.message(h,'roster')
+  g,welcome=await self.approved_resumable(h,room);gid=welcome['id'];token=welcome['resumeToken']
+  # Forged credential and cross-room use fail, even with valid room and peer IDs.
+  for rid,credential in ((room,'A'*43),('2'*64,token)):
+   bad=await self.resume_socket(rid,gid,credential)
+   await self.message(bad,'resume-rejected')
+  await g.close()
+  away=await self.message(h,'roster')
+  self.assertEqual(away['peers'],[{'id':hid,'name':'Host','host':True}])
+  self.assertEqual(away['away'],[{'id':gid,'name':'Phone'}])
+  restored=await self.resume_socket(room,gid,token)
+  fresh=await self.message(restored,'welcome')
+  self.assertNotEqual(gid,fresh['id']);self.assertNotEqual(token,fresh['resumeToken'])
+  self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
+  await self.message(restored,'roster')
+  await restored.send_json({'t':'ping'});await self.message(restored,'pong')
+  await restored.send_json({'t':'relay','to':hid,'payload':'new ciphertext'})
+  self.assertEqual(await self.message(h,'relay'),{'t':'relay','from':fresh['id'],'payload':'new ciphertext'})
+  replay=await self.resume_socket(room,gid,token);await self.message(replay,'resume-rejected')
+  # A stale active socket is also replaceable (mobile can keep it half-open).
+  again=await self.resume_socket(room,fresh['id'],fresh['resumeToken'])
+  newer=await self.message(again,'welcome')
+  self.assertNotEqual(newer['id'],fresh['id'])
+  await self.message(restored,'ended');await self.message(h,'roster');await self.message(again,'roster')
+  await again.send_json({'t':'leave'});await self.message(h,'roster')
+  rejected=await self.resume_socket(room,newer['id'],newer['resumeToken']);await self.message(rejected,'resume-rejected')
+ async def test_resume_away_kick_expiry_cancel_and_host_end(self):
+  room='3'*64;h=await self.socket('create',room,'Host')
+  await self.message(h,'welcome');await self.message(h,'roster')
+  for mode in ('kick','expire','cancel','host-end'):
+   g,welcome=await self.approved_resumable(h,room);gid=welcome['id'];token=welcome['resumeToken']
+   await g.close();await self.message(h,'roster')
+   if mode=='kick':
+    await h.send_json({'t':'kick','to':gid});self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
+   elif mode=='expire':
+    ROOMS[room]['away'][gid]['expires']=time.monotonic()-1
+   elif mode=='cancel':
+    await self.resume_socket(room,gid,token,'resume-cancel');self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
+   else:
+    await h.send_json({'t':'leave'})
+    for _ in range(100):
+     if room not in ROOMS:break
+     await asyncio.sleep(.01)
+   resumed=await self.resume_socket(room,gid,token);await self.message(resumed,'resume-rejected')
+   if mode=='expire': self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
+ async def test_unapproved_or_legacy_guest_cannot_resume(self):
+  room='4'*64;h=await self.socket('create',room,'Host')
+  await self.message(h,'welcome');await self.message(h,'roster')
+  pending=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(pending)
+  await pending.send_json({'t':'join','room':room,'name':'Not approved','v':4,'resume':True})
+  p=await self.message(pending,'pending');await self.message(h,'request')
+  self.assertNotIn('resumeToken',p)
+  forged=await self.resume_socket(room,p['id'],'X'*43);await self.message(forged,'resume-rejected')
+  await pending.close();await self.message(h,'roster')
+  self.assertFalse(ROOMS[room]['away'])
+  legacy=await self.socket('join',room,'Old client');gid=(await self.message(legacy,'pending'))['id'];await self.message(h,'request')
+  await h.send_json({'t':'approve','to':gid});self.assertNotIn('resumeToken',await self.message(legacy,'welcome'))
+  await self.message(h,'roster');await self.message(legacy,'roster')
+  await legacy.close();await self.message(h,'roster')
+  self.assertFalse(ROOMS[room]['away'])
 
  async def test_relay_paces_without_dropping(self):
   room='d'*64;h=await self.socket('create',room,'Host')

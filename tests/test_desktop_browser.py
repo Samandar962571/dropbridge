@@ -56,6 +56,7 @@ try:
         h=page(proxy.apps[0][1],"Windows host");g=page(proxy.apps[1][1],"Windows guest")
         h.locator("#native-mode-controls").wait_for();h.locator("#native-mode-controls summary").click()
         assert h.locator("#native-mode-select").input_value()=="auto"
+        h.locator("#device").fill("Windows host persisted");h.locator("#device").press("Tab")
         h.locator("#native-theme-select").select_option("dark")
         for _ in range(30):
             if Preferences(proxy.prefs[0].file.parent).theme=="dark":break
@@ -64,6 +65,7 @@ try:
         h.reload();h.locator("#native-mode-controls").wait_for();h.locator("#native-mode-controls summary").click()
         assert h.locator("html").get_attribute("data-theme")=="dark"
         assert h.locator("#native-theme-select").input_value()=="dark"
+        assert h.locator("#device").input_value()=="Windows host persisted"
         if os.environ.get("DROPBRIDGE_PREVIEW_DIR"):h.screenshot(path=str(Path(os.environ["DROPBRIDGE_PREVIEW_DIR"])/"desktop-dark.png"),full_page=True)
         h.locator("#theme-toggle").click()
         for _ in range(30):

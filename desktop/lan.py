@@ -1,6 +1,6 @@
 """Explicit private IPv4 LAN hosting/joining, no discovery or external dependency."""
 import ipaddress
-from pathlib import Path
+import asyncio
 PRIVATE_NETS=tuple(ipaddress.ip_network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16"))
 LAN_PORT=8766
 
@@ -36,30 +36,53 @@ def preferred_adapters():
     except OSError:pass
     return sorted(choices,key=lambda x:(x[1]!=route,any(v in x[0].lower() for v in ("virtual","vethernet","vmware","virtualbox","vpn","tunnel","loopback"))))
 
+async def first_reachable(*checks):
+    """Return on the first successful check; cancel and join leftover probes."""
+    tasks={asyncio.create_task(check()) for check in checks}
+    try:
+        while tasks:
+            done,tasks=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            success=False
+            for task in done:
+                try:success=bool(task.result()) or success
+                except Exception:pass
+            if success:return True
+        return False
+    finally:
+        for task in tasks:task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+
+async def online_reachable(online_url):
+    from aiohttp import ClientSession,ClientTimeout
+    import ssl
+    from urllib.parse import urlsplit
+    async def health():
+        async with ClientSession(timeout=ClientTimeout(total=6,connect=4),trust_env=False) as session:
+            async with session.get(online_url+"/health",allow_redirects=False) as r:
+                return r.status in (200,502,503,504)
+    async def edge():
+        # A sleeping Render app may not respond to HTTP yet. A validated TLS
+        # handshake proves the edge is reachable, without waiting on cold start.
+        # Give a warm /health response a short head start.
+        await asyncio.sleep(.35)
+        host=urlsplit(online_url).hostname
+        if not host:return False
+        writer=None
+        try:
+            _,writer=await asyncio.wait_for(asyncio.open_connection(host,443,ssl=ssl.create_default_context(),server_hostname=host),timeout=5)
+            return True
+        finally:
+            if writer:
+                writer.close()
+                try:await asyncio.wait_for(writer.wait_closed(),timeout=.5)
+                except Exception:pass
+    return await first_reachable(health,edge)
+
 async def select_recommended(online_url,choices,probe=None):
     """Online signaling supports phones, and WebRTC already tries LAN first."""
-    if probe is None:
-        from aiohttp import ClientSession,ClientTimeout
-        async def probe():
-            import asyncio,ssl
-            from urllib.parse import urlsplit
-            try:
-                async with ClientSession(timeout=ClientTimeout(total=6,connect=4),trust_env=False) as session:
-                    async with session.get(online_url+"/health",allow_redirects=False) as r:
-                        return r.status in (200,502,503,504)
-            except (asyncio.TimeoutError,OSError):
-                # Render can be asleep even when the internet works. A
-                # verified TLS connection to its edge means we should keep
-                # phone-compatible online pairing rather than wrongly hide QR.
-                host=urlsplit(online_url).hostname
-                if not host:return False
-                reader,writer=await asyncio.wait_for(asyncio.open_connection(host,443,ssl=ssl.create_default_context(),server_hostname=host),timeout=5)
-                writer.close()
-                try:await asyncio.wait_for(writer.wait_closed(),timeout=1)
-                except Exception:pass
-                return True
     try:
-        if await probe():return "online",None,"Online available · local direct preferred per device"
+        if await (probe() if probe else online_reachable(online_url)):
+            return "online",None,"Online endpoint reachable · local direct preferred per device"
     except Exception:pass
     if choices:return "host",choices[0][1],"Online unavailable · offline LAN selected"
     return "online",None,"No private network detected · retry online when connected"

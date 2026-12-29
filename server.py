@@ -1,5 +1,5 @@
 """DropBridge signaling and bounded, ciphertext-only relay. No uploaded files."""
-import asyncio, json, os, re, secrets, time
+import asyncio, hashlib, hmac, json, os, re, secrets, time
 from collections import deque
 from pathlib import Path
 from aiohttp import web, WSMsgType
@@ -13,6 +13,11 @@ MAX_PEERS = 8
 MAX_MESSAGE = 96 * 1024
 ROOM_TTL = 3600 * 8
 PENDING_TTL = 120
+# Only approved clients that opted into this protocol reserve a guest slot.
+# The credential is usable for five minutes after an unexpected disconnect.
+RESUME_TTL = 300
+RESUME_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+PEER_ID_RE = re.compile(r"^[a-f0-9]{24}$")
 MAX_SOCKETS = 400
 MAX_ROOMS = 100
 # Limit data without silently discarding file chunks when a sender's budget
@@ -81,9 +86,34 @@ def peers(room):
     return [{"id": x["id"], "name": x["name"], "host": x["id"] == room["host"]}
             for x in room["members"].values() if x["approved"]]
 
+def prune_away(room, now=None):
+    now = time.monotonic() if now is None else now
+    away = room["away"]
+    expired = [pid for pid,x in away.items() if x["expires"] <= now]
+    for pid in expired: away.pop(pid,None)
+    return bool(expired)
+
 async def roster(room):
+    prune_away(room)
     msg = {"t": "roster", "peers": peers(room)}
-    await asyncio.gather(*(send(x["ws"], msg) for x in list(room["members"].values()) if x["approved"]))
+    # Reservations are not connected peers; only the host sees/revokes them.
+    away = [{"id": pid,"name": x["name"]} for pid,x in room["away"].items()]
+    await asyncio.gather(*(send(x["ws"], {**msg,"away": away} if x["id"] == room["host"] and away else msg)
+                           for x in list(room["members"].values()) if x["approved"]))
+
+def issue_resume(member):
+    token = secrets.token_urlsafe(32)
+    member["resume_hash"] = hashlib.sha256(token.encode("ascii")).digest()
+    return {"resumeToken": token,"resumeGrace": RESUME_TTL}
+
+def resume_match(member, token):
+    return bool(member and member.get("resume_hash") and isinstance(token,str)
+                and RESUME_RE.fullmatch(token)
+                and hmac.compare_digest(member["resume_hash"], hashlib.sha256(token.encode("ascii")).digest()))
+
+def guest_welcome(member):
+    return {"t":"welcome","id":member["id"],"host":False,**(issue_resume(member) if member.get("resume_ok") else {})}
+
 
 def drop_short_code(room):
     code = room.pop("short_code", None)
@@ -139,19 +169,34 @@ def resolve_short_code(code, pin, now):
         return None
     return room
 
-async def remove(room, member):
-    if room["members"].pop(member["id"], None) is None: return
+async def remove(room, member, suspend=False):
+    # A replaced connection's cleanup must not change the replacement.
+    if room["members"].get(member["id"]) is not member: return
+    room["members"].pop(member["id"],None)
+    if suspend and member["id"] != room["host"] and member["approved"] and member.get("resume_hash"):
+        room["away"][member["id"]] = {"name":member["name"],"resume_hash":member["resume_hash"],
+                                         "device_pub":member.get("device_pub"),"expires":time.monotonic()+RESUME_TTL}
     if member["id"] == room["host"]:
         drop_short_code(room)
         ROOMS.pop(room["id"], None)
         others = list(room["members"].values())
         room["members"].clear()
+        room["away"].clear()
         await asyncio.gather(*(send(x["ws"], {"t":"ended"}) for x in others))
         await asyncio.gather(*(x["ws"].close() for x in others))
     else:
         if room["members"].get(room["host"]):
             await send(room["members"][room["host"]]["ws"], {"t":"pending-gone","id":member["id"]})
         await roster(room)
+
+async def cleanup_member(room,member,suspend=False):
+    # aiohttp may cancel the request task as soon as the transport disappears.
+    # Complete the room mutation and roster update independently of that socket.
+    task=asyncio.create_task(remove(room,member,suspend=suspend))
+    try: await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 async def expiry(app):
     while True:
@@ -163,6 +208,7 @@ async def expiry(app):
                 r=ROOMS.get(rid)
                 if r is not None and r.get("short_code")==code: r.pop("short_code",None)
         for room in list(ROOMS.values()):
+            if prune_away(room, now): await roster(room)
             if now - room["created"] > ROOM_TTL and room["members"].get(room["host"]):
                 await room["members"][room["host"]]["ws"].close()
             for member in list(room["members"].values()):
@@ -186,6 +232,7 @@ async def websocket(request):
     ws=web.WebSocketResponse(heartbeat=25, timeout=1, max_msg_size=MAX_MESSAGE, compress=False)
     await ws.prepare(request); SOCKETS.add(ws)
     room=member=None
+    suspend_ok=True
     recent=deque()
     relay_pacer=BytePacer(RELAY_BYTES_PER_MINUTE, RELAY_SENDER_BURST)
     shared_pacer=request.app[RELAY_PACER]
@@ -210,22 +257,55 @@ async def websocket(request):
             if guest_pub is None or quick_room is None:
                 await send(ws,{"t":"error","message":"Quick room code or PIN invalid or expired. Ask the host for new details."});return ws
             rid=quick_room["id"]
-        elif not isinstance(rid,str) or not ROOM_RE.fullmatch(rid) or kind not in {"create","join"}:
+        elif not isinstance(rid,str) or not ROOM_RE.fullmatch(rid) or kind not in {"create","join","resume","resume-cancel"}:
             await send(ws,{"t":"error","message":"Invalid room"});return ws
         pid=secrets.token_hex(12)
         member={"id":pid,"name":clean_name(data.get("name")),"ws":ws,"approved":kind=="create","joined":time.monotonic()}
-        if kind=="create":
+        if kind in {"resume","resume-cancel"}:
+            candidate=ROOMS.get(rid)
+            previous=data.get("peer")
+            token=data.get("token")
+            if candidate and prune_away(candidate): await roster(candidate)
+            if candidate is not ROOMS.get(rid): candidate=None
+            active=candidate["members"].get(previous) if candidate and isinstance(previous,str) and PEER_ID_RE.fullmatch(previous) else None
+            saved=candidate["away"].get(previous) if candidate and isinstance(previous,str) and PEER_ID_RE.fullmatch(previous) else None
+            record=active or saved
+            if not candidate or previous==candidate["host"] or (active and not active["approved"]) or not resume_match(record,token):
+                await send(ws,{"t":"resume-rejected","message":"Previous room session unavailable. Ask the host for a new invitation."});return ws
+            # Consume the old credential and seat synchronously. Reconnecting
+            # uses a fresh peer ID and pairwise encryption handshake, rather
+            # than reusing a potentially stale key or WebRTC channel.
+            candidate["away"].pop(previous,None)
+            if active: candidate["members"].pop(previous,None)
+            if kind=="resume-cancel":
+                if active:
+                    await send(active["ws"],{"t":"ended"})
+                    await active["ws"].close()
+                await roster(candidate)
+                return ws
+            room=candidate
+            member.update({"approved":True,"name":record["name"],"resume_ok":True,"device_pub":record.get("device_pub")})
+            room["members"][pid]=member
+            welcome=guest_welcome(member)
+            if active:
+                await send(active["ws"],{"t":"ended"})
+                await active["ws"].close()
+            await send(ws,welcome)
+            await roster(room)
+        elif kind=="create":
             if rid in ROOMS or len(ROOMS)>=MAX_ROOMS:
                 await send(ws,{"t":"error","message":"Unable to create room. Try again."});return ws
-            room={"id":rid,"host":pid,"created":time.monotonic(),"members":{pid:member}}
+            room={"id":rid,"host":pid,"created":time.monotonic(),"members":{pid:member},"away":{}}
             ROOMS[rid]=room
             await send(ws,{"t":"welcome","id":pid,"host":True})
             await roster(room)
         else:
             room=ROOMS.get(rid)
-            if not room or len(room["members"])>=MAX_PEERS:
+            if room: prune_away(room)
+            if not room or len(room["members"])+len(room["away"])>=MAX_PEERS:
                 room=None;await send(ws,{"t":"error","message":"Room unavailable or full."});return ws
             member["short"]=short
+            member["resume_ok"]=data.get("resume") is True
             if short:member["short_pub"]=guest_pub
             member["device_pub"]=guest_public_key(data.get("devicePub"))
             room["members"][pid]=member
@@ -238,10 +318,12 @@ async def websocket(request):
                 await send(ws,{"t":"pending","id":pid})
                 await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],**({"devicePub":member["device_pub"]} if member["device_pub"] else {})})
         async for msg in ws:
+            if room["members"].get(pid) is not member: break
             now=time.monotonic()
             while recent and recent[0]<now-1: recent.popleft()
             recent.append(now)
-            if len(recent)>250: await send(ws,{"t":"error","message":"Message rate limit"});break
+            if len(recent)>250:
+                suspend_ok=False; await send(ws,{"t":"error","message":"Message rate limit"});break
             if msg.type==WSMsgType.BINARY:
                 # The server only routes ciphertext. The source ID is assigned here,
                 # not trusted from the client. Both peers must already be approved.
@@ -251,6 +333,7 @@ async def websocket(request):
                 dest=room["members"].get(target)
                 if not dest or not dest["approved"] or target==pid: continue
                 await relay_pacer.pace(shared_pacer, len(data))
+                if room["members"].get(pid) is not member or room["members"].get(target) is not dest: continue
                 await send_binary(dest["ws"],pid.encode("ascii")+data[24:])
                 continue
             if msg.type!=WSMsgType.TEXT: break
@@ -259,8 +342,10 @@ async def websocket(request):
             if not isinstance(d,dict): break
             t=d.get("t")
             if t=="leave":
-                await remove(room,member)
+                await cleanup_member(room,member)
                 break
+            if t=="ping" and member["approved"]:
+                await send(ws,{"t":"pong"});continue
             target=d.get("to")
             dest=room["members"].get(target) if isinstance(target,str) else None
             if t=="short-key" and member.get("short") and not member["approved"] and target==room["host"] and dest and dest["approved"]:
@@ -300,11 +385,14 @@ async def websocket(request):
                 if isinstance(payload,dict) and len(json.dumps(payload))<=20000:
                     await send(dest["ws"],{"t":"short-key","from":pid,"payload":payload})
                 continue
+            if t=="kick" and pid==room["host"] and isinstance(target,str) and target in room["away"]:
+                room["away"].pop(target,None)
+                await roster(room);continue
             if t in ("approve","deny","kick") and pid==room["host"] and dest and target!=pid:
                 if t=="approve" and not dest["approved"]:
                     if dest.get("short") and not dest.get("short_ready"): continue
                     dest["approved"]=True
-                    await send(dest["ws"],{"t":"welcome","id":target,"host":False})
+                    await send(dest["ws"],guest_welcome(dest))
                     await roster(room)
                 elif t in ("deny","kick"):
                     await send(dest["ws"],{"t":"ended"})
@@ -316,6 +404,7 @@ async def websocket(request):
             if t=="relay":
                 if not isinstance(payload,str) or len(payload)>90000: continue
                 await relay_pacer.pace(shared_pacer, len(msg.data.encode("utf-8")))
+                if room["members"].get(pid) is not member or room["members"].get(target) is not dest: continue
             elif not isinstance(payload,dict) or len(json.dumps(payload))>20000: continue
             await send(dest["ws"],{"t":t,"from":pid,"payload":payload})
     except (asyncio.TimeoutError, ConnectionError, RuntimeError):
@@ -323,7 +412,7 @@ async def websocket(request):
     finally:
         SOCKETS.discard(ws)
         if room and member:
-            await remove(room,member)
+            await cleanup_member(room,member,suspend=suspend_ok)
         await ws.close()
     return ws
 
@@ -345,7 +434,7 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":"2.0.2-preview","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":"2.1.0","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT,"lanMode":os.getenv("DROPBRIDGE_LAN_MODE")=="1"})
 def make_app():
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)

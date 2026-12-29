@@ -60,6 +60,12 @@ def main():
    p.screenshot(path=str(preview/'mobile-file-offer.png'))
    offer.get_by_role('button',name='Always accept').click()
    offer.get_by_text('Download file').wait_for()
+   p.locator('#clear-finished').click()
+   assert offer.get_by_text('Download file').is_visible(), 'Clearing finished items must preserve received files'
+   assert not p.get_by_text('Demo link: hello from Laptop',exact=True).count()
+   offer.get_by_role('button',name='Discard').click()
+   p.locator('#clear-finished').click();assert not offer.count()
+
    p.locator('#tab-devices').click()
    p.get_by_role('button',name='Revoke auto-accept').wait_for()
    p.screenshot(path=str(preview/'mobile-trusted-device.png'))
@@ -82,6 +88,7 @@ def main():
    p.locator('#tab-devices').click();assert visible(p,'devices-panel') and no_x_overflow(p)
    p.locator('#leave').click();p.locator('#setup').wait_for()
    assert not visible(p,'room-nav')
+   p.reload();assert p.locator('#device').input_value()=='Phone'
    print('Integrated V1.1 desktop 1280 & 900 right side, mobile 390/320 tabs and auto-opening inbox, receiver consent, trusted device revoke, theme and leave: PASS')
    h.locator('#leave').click()
    b.close()

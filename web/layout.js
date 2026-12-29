@@ -15,6 +15,19 @@
   let unread = 0;
   let previousRequests = 0;
   let joined = false;
+  const header = document.querySelector('.header-inner');
+  const roomActions = document.querySelector('.room-actions');
+  const themeButton = byId('theme-toggle');
+  const inboxButton = byId('inbox-jump');
+  const statusLabel = header.querySelector('.status');
+  function placeRoomActions(inRoom) {
+    if(inRoom) {
+      roomActions.prepend(themeButton,inboxButton);
+      byId('room-state-slot').append(statusLabel);
+    } else {
+      header.append(statusLabel,inboxButton,themeButton);
+    }
+  }
 
   function badge(el, count) {
     el.hidden = count === 0;
@@ -63,6 +76,7 @@
 
   function syncRoom() {
     if (room.hidden) {
+      placeRoomActions(false);
       joined = false;
       unread = previousRequests = 0;
       current = lastLeft = 'send';
@@ -73,6 +87,7 @@
       return;
     }
     if (!joined) {
+      placeRoomActions(true);
       joined = true;
       // Host needs the invite, guest can start composing immediately.
       go(byId('invite').hidden ? 'send' : 'devices');

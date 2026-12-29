@@ -1,0 +1,69 @@
+# Hosted runner smoke test: install to a custom path, run the installed EXE,
+# reinstall, verify identity/settings remain untouched, and remove app/shortcuts.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$expectedVersion = (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
+$setup = Join-Path $root 'dist\release\DropBridge-Setup-x64.exe'
+$destination = Join-Path $env:RUNNER_TEMP 'DropBridge installer smoke test'
+$installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES','/SP-', '/NORESTART', '/CURRENTUSER', '/TASKS=desktopicon', ('/DIR="' + $destination + '"'))
+$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DropBridge.lnk'
+$menuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'DropBridge\DropBridge.lnk'
+$app = Join-Path $destination 'DropBridge.exe'
+$uninstaller = Join-Path $destination 'unins000.exe'
+$dataDir = Join-Path $env:LOCALAPPDATA 'DropBridge'
+$profileFiles = @('device.dpapi', 'preferences.json', 'trusted-devices.json')
+
+function Invoke-Checked([string]$File, [string[]]$ArgsToPass) {
+    $proc = Start-Process -FilePath $File -ArgumentList $ArgsToPass -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "$File exited with code $($proc.ExitCode)" }
+}
+function Assert-Installed {
+    foreach ($path in @($app, $uninstaller, $desktopLink, $menuLink)) {
+        if (!(Test-Path $path)) { throw "Missing installed file or shortcut: $path" }
+    }
+    if ((Get-Item $app).VersionInfo.ProductVersion -ne $expectedVersion) { throw 'Installed EXE version metadata does not match package.json' }
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($desktopLink).TargetPath
+    if ($target -ne $app) { throw "Wrong shortcut target: $target" }
+    $report = Join-Path $env:RUNNER_TEMP 'dropbridge-installed-self-test.txt'
+    Remove-Item $report -ErrorAction SilentlyContinue
+    Invoke-Checked $app @('--self-test', ('"' + $report + '"'))
+    if (!(Test-Path $report)) { throw 'Installed app did not create its self-test report' }
+    Get-Content $report
+}
+function Assert-ProfileUnchanged {
+    foreach ($name in $profileFiles) {
+        $path = Join-Path $dataDir $name
+        if (!(Test-Path $path) -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $before[$name]) {
+            throw "Upgrade/uninstall changed profile data: $name"
+        }
+    }
+}
+
+Push-Location $root
+try {
+    # Seed a realistic persistent identity/settings in the ephemeral runner user's profile.
+    if (Test-Path $dataDir) { throw "Unexpected pre-existing profile on clean test runner: $dataDir" }
+    python -c "from desktop.identity import DeviceIdentity; from desktop.preferences import Preferences; i=DeviceIdentity(); Preferences(i.directory).set_theme('dark'); i.revoke('a'*64)"
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to create test user profile' }
+    $before = @{}
+    foreach ($name in $profileFiles) { $before[$name] = (Get-FileHash (Join-Path $dataDir $name) -Algorithm SHA256).Hash }
+
+    try {
+        Invoke-Checked $setup ($installArgs + ('/LOG="' + (Join-Path $env:RUNNER_TEMP 'dropbridge-install.log') + '"'))
+        Assert-Installed
+        Assert-ProfileUnchanged
+        Invoke-Checked $setup ($installArgs + ('/LOG="' + (Join-Path $env:RUNNER_TEMP 'dropbridge-upgrade.log') + '"'))
+        Assert-Installed
+        Assert-ProfileUnchanged
+        Invoke-Checked $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART', ('/LOG="' + (Join-Path $env:RUNNER_TEMP 'dropbridge-uninstall.log') + '"'))
+        foreach ($path in @($app, $desktopLink, $menuLink)) {
+            if (Test-Path $path) { throw "Uninstaller did not remove: $path" }
+        }
+        Assert-ProfileUnchanged
+        Write-Host 'Windows installer smoke passed: custom folder, shortcuts, installed self-test, reinstall, identity/settings preservation, uninstall.'
+    } finally {
+        foreach ($log in @(Get-ChildItem $env:RUNNER_TEMP -Filter 'dropbridge-*.log')) { Get-Content $log.FullName -Tail 35 }
+    }
+} finally {
+    Pop-Location
+}

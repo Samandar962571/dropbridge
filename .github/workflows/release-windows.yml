@@ -1,0 +1,110 @@
+name: Publish Windows release
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate release source and version
+        id: version
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge-base --is-ancestor "$(git rev-parse HEAD)" origin/main || { echo 'Release source must already be on main.'; exit 1; }
+          version="$(python -c 'import json; print(json.load(open("package.json"))["version"])')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid release version in package.json'; exit 1; }
+          tag="v$version"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/$tag" ]] || { echo 'Git tag must match package.json version'; exit 1; }
+          else
+            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo 'Run the manual release from main only'; exit 1; }
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            previous="$(git show "$BEFORE_SHA:package.json" | python -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+            if [[ "$previous" == "$version" ]]; then
+              echo 'package.json changed, but version did not; no release needed.'
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          printf 'version=%s\ntag=%s\npublish=true\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+  regression:
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
+    uses: ./.github/workflows/ci.yml
+  windows:
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
+    uses: ./.github/workflows/windows-desktop.yml
+  publish:
+    needs: [validate, regression, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: DropBridge-Windows-Setup
+          path: release
+      - name: Verify and publish tested artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          # Explicitly check expected asset names and both checksums before publishing.
+          test -s DropBridge-Setup-x64.exe
+          test -s DropBridge-Portable-x64.zip
+          test -s SHA256SUMS.txt
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo 'A release with this tag already exists; leaving its published assets untouched.'
+            exit 0
+          fi
+          cd ..
+          git fetch --tags origin
+          release_sha="$(git rev-parse HEAD)"
+          if git rev-parse --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$release_sha" ]] || { echo 'Tag already points at a different commit.'; exit 1; }
+            target=(--verify-tag)
+          else
+            target=(--target "$release_sha")
+          fi
+          maturity=(--latest)
+          if [[ "$VERSION" == *-* ]]; then maturity=(--prerelease --latest=false); fi
+          cat > release-notes.md <<'NOTES'
+          Download **DropBridge-Setup-x64.exe** on 64-bit Windows 10/11 (Intel/AMD), run the setup wizard, choose the installation folder, and optionally add a desktop shortcut. Python and app dependencies are bundled. If Microsoft Edge WebView2 Runtime is missing, setup automatically installs it using the bundled signed Microsoft bootstrapper (internet required for that prerequisite only).
+
+          Portable ZIP is optional: extract the entire folder before launching DropBridge.exe. It requires an existing WebView2 Runtime. SHA256SUMS.txt provides integrity checks for both downloads.
+
+          No paid hosting or dependency installation is required to use local Windows-to-Windows sharing. Install is per-user; update/uninstall preserves trusted-device identity and settings. To upgrade, quit the running DropBridge tray app and run the new setup. This open-source setup is not Authenticode-signed; verify its checksum and only download from this project's official GitHub Releases.
+          NOTES
+          gh release create "$TAG" "${target[@]}" "${maturity[@]}" \
+            --title "DropBridge $VERSION for Windows" --notes-file release-notes.md \
+            release/DropBridge-Setup-x64.exe release/DropBridge-Portable-x64.zip release/SHA256SUMS.txt

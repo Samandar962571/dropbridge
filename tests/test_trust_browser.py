@@ -49,10 +49,43 @@ try:
     assert not g.locator("#room").is_visible()
     h.get_by_role("button",name="Approve & remember").click();g.locator("#room").wait_for()
     h.get_by_role("button",name="Forget").first.wait_for()
+    h.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
+    # Trust must be local to the receiving device. Browser guest explicitly
+    # remembers the verified host before it can automatically accept files.
+    g.get_by_role("button",name="Remember & auto-accept files").click()
+    g.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
+    h.locator("#files").set_input_files({"name":"host-auto.bin","mimeType":"application/octet-stream","buffer":b"host verified"})
+    h.locator("#send-files").click()
+    host_auto=g.locator("#transfers .transfer").filter(has_text="host-auto.bin")
+    host_auto.get_by_text("Download file").wait_for()
+    with g.expect_download() as got:host_auto.get_by_text("Download file").click()
+    assert got.value.path().read_bytes()==b"host verified"
+    # File acceptance follows fresh persistent proof bound to the actual
+    # encrypted peer, not a displayed name or a mere room invitation.
+    g.locator("#send-files").wait_for(state="attached")
+    g.locator("#files").set_input_files({"name":"remembered-auto.bin","mimeType":"application/octet-stream","buffer":b"verified auto accept"})
+    g.locator("#send-files").click()
+    auto=h.locator("#transfers .transfer").filter(has_text="remembered-auto.bin")
+    auto.get_by_text("Download file").wait_for()
+    with h.expect_download() as got:auto.get_by_text("Download file").click()
+    assert got.value.path().read_bytes()==b"verified auto accept"
+    h.get_by_role("button",name="Revoke auto-accept").click()
+    g.locator("#files").set_input_files({"name":"paused-auto.bin","mimeType":"application/octet-stream","buffer":b"manual approval"})
+    g.locator("#send-files").click()
+    paused=h.locator("#transfers .transfer").filter(has_text="paused-auto.bin")
+    paused.get_by_role("button",name="Accept once").wait_for();paused.get_by_role("button",name="Decline").click()
+    h.get_by_role("button",name="Allow files automatically").click()
     g.locator("#leave").click();g.locator("#setup").wait_for()
     # Fresh pending ID and nonce, same browser identity after full reload.
     request(g);g.locator("#room").wait_for(timeout=20000)
     assert h.locator("#requests .request").count()==0
+    g.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
+    g.locator("#native-trust-room").get_by_role("button",name="Forget").click()
+    g.get_by_role("button",name="Remember & auto-accept files").wait_for()
+    h.locator("#files").set_input_files({"name":"host-forgotten.bin","mimeType":"application/octet-stream","buffer":b"manual after forget"})
+    h.locator("#send-files").click()
+    row=g.locator("#transfers .transfer").filter(has_text="host-forgotten.bin")
+    row.get_by_role("button",name="Accept once").wait_for();row.get_by_role("button",name="Decline").click()
     g.locator("#leave").click();g.locator("#setup").wait_for()
     # Same name from a fresh profile must not be auto-approved.
     impostor=context().new_page();request(impostor)
@@ -65,6 +98,11 @@ try:
     request(g);h.get_by_text("Verified device ID",exact=False).wait_for()
     assert not g.locator("#room").is_visible()
     h.get_by_role("button",name="Approve",exact=True).click();g.locator("#room").wait_for()
+    g.get_by_text("Encrypted relay ready",exact=True).wait_for()
+    g.locator("#files").set_input_files({"name":"forgotten-manual.bin","mimeType":"application/octet-stream","buffer":b"manual"})
+    g.locator("#send-files").click()
+    row=h.locator("#transfers .transfer").filter(has_text="forgotten-manual.bin")
+    row.get_by_role("button",name="Accept once").wait_for();row.get_by_role("button",name="Decline").click()
     g.locator("#leave").click();g.locator("#setup").wait_for()
     # First-time short pairing can remember a verified device, but still
     # requires both users to compare/confirm the SAS.
@@ -108,6 +146,7 @@ try:
     n.locator("#leave").click();n.locator("#setup").wait_for()
     native_request();n.locator("#room").wait_for(timeout=20000)
     h.get_by_text("LAN relay ready",exact=True).wait_for();n.get_by_text("LAN relay ready",exact=True).wait_for()
+    h.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
     # Real encrypted file through the local-only relay, past the 50 MiB
     # public relay cap. Both ends use bundled Windows UI via local proxies.
     data=bytes(range(256))*(64*1024*1024//256)
@@ -115,13 +154,12 @@ try:
         path=Path(td)/"offline-64mib.bin";path.write_bytes(data)
         n.locator("#files").set_input_files(str(path));n.locator("#send-files").click()
         row=h.locator("#transfers .transfer").filter(has_text="offline-64mib.bin")
-        row.get_by_role("button",name="Accept once").click()
         link=row.get_by_text("Download file");link.wait_for(timeout=120000)
         with h.expect_download() as downloaded:link.click()
         assert downloaded.value.path().read_bytes()==data
         assert "LAN relay" in row.inner_text()
         n.locator("#transfers .transfer").filter(has_text="offline-64mib.bin").get_by_text("Delivered ✓",exact=False).wait_for()
-    print("64 MiB offline local relay byte-exact: PASS")
+    print("64 MiB offline local relay byte-exact, remembered receiver auto-accept, pause and revoke: PASS")
     h.locator("#leave").click();n.locator("#setup").wait_for()
     print("Offline local config + browser/native persistent identity, first explicit remember, fresh challenge auto-rejoin, same-name impostor rejected, revoke, short SAS + remember: PASS")
     b.close()

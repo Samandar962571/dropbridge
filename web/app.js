@@ -1,8 +1,9 @@
 import {randomId,roomFromSecret,keyMaterial,makeIdentity,proof,peerKey,pack,unpack,packChunk,unpackChunk,CHUNK_SIZE,bytesToB64,b64ToBytes,shortPairKey} from './crypto.js';
 import {classifyPeer,roomMode} from './network.js';
+import {prepareDirectBatch} from './transfer.js';
 const $=id=>document.getElementById(id), el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const IS_MOBILE=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-const MAX_MEMORY=(IS_MOBILE?128:256)*1024*1024,MAX_DIRECT=1024*1024*1024,MAX_RELAY=50*1024*1024,CHUNK=CHUNK_SIZE,ACK_EVERY=8,WINDOW_DIRECT=32,WINDOW_RELAY=24,MAX_INBOX=100;
+const MAX_MEMORY=(IS_MOBILE?128:256)*1024*1024,MAX_DIRECT=1024*1024*1024,MAX_RELAY=50*1024*1024,CHUNK=CHUNK_SIZE,ACK_EVERY=8,WINDOW_DIRECT=64,WINDOW_RELAY=24,MAX_INBOX=100;
 const CAN_SAVE=typeof window.showSaveFilePicker==='function'&&isSecureContext;
 const MAX_RECEIVE=CAN_SAVE?MAX_DIRECT:MAX_MEMORY;
 let ws,room,secret,me,host=false,identity,material,config={stun:'',relayFileLimit:MAX_RELAY},generation=0;
@@ -68,7 +69,7 @@ function networkOf(p){return directReady(p)?(p.network||{kind:'unknown',label:'D
 function updateRoomMode(){
  if(!me||$('room').hidden)return;
  const mode=roomMode([...peers.values()].map(networkOf));
- const label=typeof mode==='string'?mode:'Private room';state(label,true);const title=$('room-title');if(title)title.textContent=label;const detail=$('room-description');if(detail)detail.textContent=label==='Local mode'?'Private room · Local peer-to-peer transfer':label==='Online relay'?'Private room · Encrypted server relay':label==='Online direct'?'Private room · Peer-to-peer internet transfer':label==='Mixed mode'?'Private room · Different routes for different devices':'Choose devices and send a file or message.';
+ const label=typeof mode==='string'?mode:'Private room';state(label,true);const title=$('room-title');if(title)title.textContent=label;const detail=$('room-description');if(detail)detail.textContent=label==='Local mode'?'Private room · Local peer-to-peer transfer':label==='Online relay'?'Private room · Encrypted server relay':label==='Online direct'?'Private room · Direct peer-to-peer transfer':label==='Mixed mode'?'Private room · Different routes for different devices':'Choose devices and send a file or message.';
 }
 async function inspectNetwork(p){
  if(!p.key||peers.get(p.id)!==p)return;
@@ -178,7 +179,7 @@ async function handleServer(d){
  }
  case 'key':{
   const p=peer(d.from);if(p.key)return;const k=d.payload;
-  p.key=await peerKey(identity,material,room,me,p.id,k.pub,k.proof);p.maxReceive=Number.isSafeInteger(k.maxReceive)?Math.max(0,Math.min(MAX_DIRECT,k.maxReceive)):MAX_MEMORY;p.supportsRTC=k.rtc===true;if([...peers.values()].filter(x=>x.key).length===1)selection.add(p.id);await announce(p);renderPeers();await startRTC(p,config.stun?'online':'local');
+  p.key=await peerKey(identity,material,room,me,p.id,k.pub,k.proof);p.maxReceive=Number.isSafeInteger(k.maxReceive)?Math.max(0,Math.min(MAX_DIRECT,k.maxReceive)):MAX_MEMORY;p.supportsRTC=k.rtc===true;if([...peers.values()].filter(x=>x.key).length===1)selection.add(p.id);await announce(p);renderPeers();await startRTC(p,'local');
   for(const s of p.signalQueue.splice(0))await handleSignal(p,s);break;
  }
  case 'signal':{const p=peer(d.from);if(!p.key){if(p.signalQueue.length<60)p.signalQueue.push(d.payload)}else await handleSignal(p,d.payload);break}
@@ -196,6 +197,8 @@ function renderRequests(){const e=$('requests');e.replaceChildren();for(const [i
 function renderPeers(){const list=$('peer-list'),targets=$('recipient-list');list.replaceChildren();targets.replaceChildren();$('count').textContent=peers.size+1;
  const own=el('div',undefined,'peer');own.append(el('span','YOU','avatar'),el('div',name()+(host?' • Host':''),'peer-info'));list.append(own);
  for(const p of peers.values()){const row=el('div',undefined,'peer'),details=el('div',undefined,'peer-info');const network=networkOf(p);details.append(el('b',p.name),el('small',network.label,'route-label route-'+network.kind));
+ if(network.kind==='direct'||network.kind==='unknown'){details.append(el('small','Server bypassed · LAN not confirmed','muted'))}
+ if(network.kind==='local')details.append(el('small','Private-network route · server bypassed','muted'));
  if(p.autoAccept){let line=el('small','Auto-accept on (this room)');line.className='trust-label';details.append(line,button('Revoke auto-accept',()=>{p.autoAccept=false;renderPeers();notice('Auto-accept turned off for '+p.name)},'linkbtn'))}
  row.append(el('span',p.name.slice(0,2).toUpperCase(),'avatar'),details);if(p.key&&p.supportsRTC&&!directReady(p)){details.append(button('Retry direct',()=>{p.rtcRetries=0;if(me<p.id)startRTC(p,config.stun?'online':'local',true).catch(()=>{});else signal(p,{reconnect:true,epoch:p.epoch});notice('Trying direct connection again…')},'linkbtn'))}if(host)row.append(button('Remove',()=>send('kick',p.id),'linkbtn'));list.append(row);
  const label=el('label',undefined,'recipient'),c=el('input');c.type='checkbox';c.checked=selection.has(p.id);c.disabled=!p.key;c.onchange=()=>{if(c.checked)selection.add(p.id);else selection.delete(p.id);enable()};label.append(c,el('span',p.name));targets.append(label)}
@@ -243,7 +246,7 @@ async function startRTC(p,mode='local',force=false){
   const pc=newRTC(p,mode,epoch);attachChannel(p,pc.createDataChannel('dropbridge',{ordered:true}),epoch);
   await pc.setLocalDescription(await pc.createOffer());if(p.pc!==pc)return;
   signal(p,{epoch,mode,description:pc.localDescription.toJSON()});
-  // Host candidates and STUN may gather together; keep a viable ICE attempt alive.
+  // Give local candidates a chance first. If they cannot connect, gather STUN and host candidates together.
   if(mode==='local'&&config.stun)p.localTimer=setTimeout(()=>{if(peers.get(p.id)===p&&p.pc===pc&&!directReady(p))startRTC(p,'online',true).catch(()=>{})},7000);
  }catch(e){console.warn('Direct connection unavailable:',e.message);renderPeers()}
 }
@@ -268,9 +271,9 @@ async function handleSignal(p,s){
 }
 function queuePacket(p,encoded,route){const g=generation;p.queue=p.queue.then(async()=>{if(g!==generation||peers.get(p.id)!==p)return;const m=await unpack(p.key,room,p.id,me,encoded);if(g===generation)await handlePacket(p,m,route)}).catch(()=>{if(g===generation)notice('Rejected an invalid or corrupted message.')})}
 function queueChunk(p,encoded,route){const g=generation;p.queue=p.queue.then(async()=>{if(g!==generation||peers.get(p.id)!==p)return;const m=await unpackChunk(p.key,room,p.id,me,encoded);if(g===generation)await handleChunk(p,m,route)}).catch(()=>{if(g===generation)notice('Rejected an invalid or corrupted file chunk.')})}
-async function binaryPacket(p,x,seq,data){
+async function binaryPacket(p,x,seq,data,prepared=null){
  if(x.cancelled)throw Error('Cancelled');
- const encoded=await packChunk(p.key,room,me,p.id,x.id,seq,data);
+ const encoded=prepared||await packChunk(p.key,room,me,p.id,x.id,seq,data);
  if(x.cancelled)throw Error('Cancelled');
  if(x.route==='direct'){
   const dc=p.dc;if(!directReady(p))throw Error('Direct connection closed. Retry transfer.');
@@ -379,7 +382,7 @@ function progressStatus(x,offset,force=false){
 async function preferDirect(p,f){
  if(directReady(p))return true;
  if(!p.supportsRTC)return false;
- const start=p.directAttemptAt||performance.now(),max=f.size>MAX_RELAY?15000:8000;
+ const start=p.directAttemptAt||performance.now(),max=f.size>MAX_RELAY?22000:13000;
  while(performance.now()-start<max){if(directReady(p))return true;if(!peers.has(p.id))return false;await new Promise(r=>setTimeout(r,100))}
  return directReady(p);
 }
@@ -403,8 +406,16 @@ async function offerFile(p,f){
      if(x.cancelled)throw Error(x.cancelReason||'Cancelled');
      const windowSize=x.route==='direct'?WINDOW_DIRECT:WINDOW_RELAY;
      if(seq-(x.ack+1)>=windowSize)await waitAck(x,Math.min(seq-1,seq-windowSize+ACK_EVERY-1));
-     const offset=seq*CHUNK,data=new Uint8Array(await f.slice(offset,offset+CHUNK).arrayBuffer());x.sent=seq;
-     await binaryPacket(p,x,seq,data);seq++;
+     if(x.route==='direct'){
+      // Read/encrypt a bounded set in parallel, but send in strict sequence.
+      // Limit prepared data to the spare ACK window; recovery can discard it.
+      const batch=await prepareDirectBatch(f,seq,windowSize-(seq-(x.ack+1)),
+       (n,data)=>packChunk(p.key,room,me,p.id,x.id,n,data));
+      for(const encoded of batch){if(x.cancelled)throw Error(x.cancelReason||'Cancelled');x.sent=seq;await binaryPacket(p,x,seq,null,encoded);seq++}
+     }else{
+      const offset=seq*CHUNK,data=new Uint8Array(await f.slice(offset,offset+CHUNK).arrayBuffer());x.sent=seq;
+      await binaryPacket(p,x,seq,data);seq++;
+     }
     }
     if(seq)await waitAck(x,seq-1);
     x.sent=seq;await packet(p,{t:'finish',id,seq},x.route);await waitAck(x,seq);done=true;
@@ -443,7 +454,8 @@ async function acceptFile(p,x,always=false,toDisk=false){
  x.started=performance.now();x.lastChunkAt=x.started;
  x.actions.replaceChildren(button('Cancel',()=>{finishIncoming(x,'Cancelled');packet(p,{t:'cancel',id:x.id}).catch(()=>{})},'danger'));
  x.progress=el('progress');x.progress.max=x.size||1;x.progress.value=0;x.card.append(x.progress);x.set(x.writer?'Receiving directly to disk…':'Receiving…');
- x.lastAckSent=0;try{await packet(p,{t:'ack',id:x.id,seq:-1,dataRoute:x.route},'relay')}catch{/* status stays accepted; receiver can recover */}
+ x.lastAckSent=0;const acceptance={t:'ack',id:x.id,seq:-1,dataRoute:x.route};
+ try{await packet(p,acceptance,x.route)}catch{try{await packet(p,acceptance,'relay')}catch{/* status stays accepted; receiver can recover */}}
 }
 async function ackIncoming(p,inc,force=false){
  const now=performance.now();

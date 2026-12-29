@@ -27,3 +27,12 @@
 - Responsive modal tested at desktop, 390px and 320px portrait, and mobile landscape; keyboard navigation, back and focus recovery. Existing UI layout and themes preserved.
 - Prior recovery/consent/auto-accept/revoke/cancel/decline/OPFS/direct-to-disk regression retested on relay. Direct path with host and STUN candidates gathered together must still pass strict direct GitHub CI; real Android hotspot and WAN speed are unverified.
 - Protocol v4: refresh all clients, recreate rooms after deploy. Short lookup is one-use and expires in two minutes; short code and PIN are not the full invite encryption secret. Both devices must compare the displayed verification digits before approving. This remains an early, unaudited project.
+
+## V1.4 LAN preference and bounded direct transfer pipeline
+- Python server: 9 tests passed, including SEO endpoints and unchanged encrypted relay limits.
+- Node: 11 tests passed, including private peer-reflexive/public/missing route evidence and encrypted, ordered four-chunk batches (partial final block and ACK-window bound).
+- Chromium: relay-mode QR/pair/PIN, chat, theme, device selection, 4 MiB exact transfer, injected missing-chunk prefix recovery, accept/revoke/cancel, zero byte, OPFS streaming, exact 50 MiB relay and room leave passed. Responsive layout passed.
+- Chromium signaling smoke with an intentionally nonconnecting RTC stub confirmed host-only first then STUN-enabled fallback and no false LAN label. This does not prove a physical LAN path.
+- Strict direct Chromium test cannot establish an ICE path in this restricted cloud environment (timed out at direct negotiation); retain strict direct CI with new byte-exact 85 MiB phone-to-PC test. MUST wait for CI and test on actual devices before claiming direct throughput improvement.
+- Local Node WebCrypto + in-memory Blob microbenchmark, 85 MiB preparation only (no network): serial 1.057/0.972s, four-chunk batch 0.527/0.467s. Same 89,217,846 wire bytes, about 2x faster preparation in this environment; NOT a transfer speed measurement.
+- Protocol v4 and encryption format unchanged; Google verification meta tag and sitemap preserved.

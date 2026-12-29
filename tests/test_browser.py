@@ -52,7 +52,7 @@ def download_file(p,name,data,choice='Accept once'):
  tab(p,'transfers')
  r=row(p,name);r.wait_for()
  if choice:r.get_by_role('button',name=choice,exact=True).click()
- a=r.get_by_text('Download file');a.wait_for(timeout=60000)
+ a=r.get_by_text('Download file');a.wait_for(timeout=120000 if len(data)>50*1024*1024 else 60000)
  with p.expect_download() as info:a.click()
  assert info.value.path().read_bytes()==data
  return r
@@ -124,12 +124,25 @@ try:
   for p in (h,b,c):p.locator('#chat-back').click()
   assert h.locator('#room').is_visible()
   print('Chat group + direct + unread + delivery + separate inbox + back: PASS',flush=True)
-  # A 4 MiB file traverses over 85 binary chunks; 32/24 chunk in-flight window.
+  # A 4 MiB file traverses over 85 binary chunks; 64/24 chunk in-flight window.
   data=bytes(range(256))*16384
   start=time.monotonic();choose_file(h,'large.bin',data);download_file(b,'large.bin',data)
   elapsed=time.monotonic()-start
   row(h,'large.bin').get_by_text('Delivered ✓',exact=False).wait_for()
   print(f'Binary file 4 MiB byte-exact, including browser acceptance/download: {elapsed:.2f}s',flush=True)
+  if not RELAY_ONLY and os.environ.get('DROPBRIDGE_SKIP_LARGE')!='1':
+   # Match the user's ~85 MiB phone-to-PC case without Playwright's
+   # 50 MB in-memory upload limit. Verify the entire file after download.
+   import tempfile
+   select(b,'Laptop')
+   large=bytes(range(256))*(85*1024*1024//256)
+   with tempfile.TemporaryDirectory() as tmp:
+    upload=Path(tmp)/'direct-85mib.bin';upload.write_bytes(large)
+    tab(b,'send');b.locator('#files').set_input_files(str(upload));b.locator('#send-files').click()
+    download_file(h,'direct-85mib.bin',large)
+    assert 'Server relay' not in row(h,'direct-85mib.bin').inner_text()
+    row(b,'direct-85mib.bin').get_by_text('Delivered ✓',exact=False).wait_for(timeout=120000)
+   print('85 MiB direct exact phone-to-PC file: PASS',flush=True)
   # Deliberately lose a binary chunk. No bytes are duplicated: receiver reports
   # its authenticated contiguous prefix and sender resumes without new acceptance.
   h.evaluate('window.dbDropOne=true')

@@ -51,7 +51,7 @@
     <section id="network">
       <h2>Do the devices need to be on the same Wi-Fi?</h2>
       <p>No particular Wi-Fi setup is required to try pairing, but both browsers must reach the signaling server. DropBridge checks whether a direct WebRTC connection is possible. A reachable local network often makes this easier, although hotspot and router isolation can still prevent it. If direct transfer is not available, DropBridge may send encrypted data through the server's relay.</p>
-      <p>Check the device's connection label. Local or direct mode can avoid transferring file data through the relay; relay performance depends on the server as well as the sender's and receiver's connections. DropBridge does not promise a particular transfer speed or direct connectivity on every network.</p>
+      <p>DropBridge tries local candidates first, then online direct and encrypted relay if necessary. Check the device's connection label: Online direct still bypasses the server, but the local network route is not confirmed. Local or direct mode can avoid transferring file data through the relay; relay performance depends on the server as well as the sender's and receiver's connections. DropBridge does not promise a particular transfer speed or direct connectivity on every network.</p>
     </section>
     <section id="limits">
       <h2>How large a file can I send?</h2>
@@ -76,6 +76,6 @@
     </section>
     <a class="guide-action" href="/">Open DropBridge</a>
   </main>
-  <footer><span>DropBridge <span class="muted">· V1.3</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
+  <footer><span>DropBridge <span class="muted">· V1.4</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
 </body>
 </html>

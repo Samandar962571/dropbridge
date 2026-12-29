@@ -328,7 +328,7 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":"1.3.0","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":"1.4.0","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT})
 def make_app():
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)

@@ -92,11 +92,17 @@ export async function classifyPeer(pc, dc) {
     if (lt === 'relay' || rt === 'relay') return result('relay', 'TURN relay', rttMs);
     if (lt === 'host' && rt === 'host') {
       if (localAddress(l) && localAddress(r)) return result('local', 'Local direct', rttMs);
+      if (!(l?.address || l?.ip) || !(r?.address || r?.ip)) return result('unknown','Direct route unverified',rttMs);
       // Host-host alone is not evidence of a LAN; host candidates can be
       // globally routable. No exact physical network is inferred even when
       // both endpoints are private or mDNS-obscured.
       return result('direct', 'Online direct', rttMs);
     }
+    // A peer-reflexive private endpoint may have been learned from a
+    // private-network connectivity check. Do not classify server-reflexive
+    // or public candidates as local, even when their relatedAddress is private.
+    if ((lt === 'host' && rt === 'prflx' || lt === 'prflx' && rt === 'host' || lt === 'prflx' && rt === 'prflx') &&
+        localAddress(l) && localAddress(r)) return result('local','Local direct',rttMs);
     const directTypes = new Set(['host', 'srflx', 'prflx']);
     if (directTypes.has(lt) && directTypes.has(rt)) return result('direct', 'Online direct', rttMs);
     return result('unknown', 'Direct route unverified', rttMs);

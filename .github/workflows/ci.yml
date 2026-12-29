@@ -22,5 +22,7 @@ jobs:
       - run: python tests/test_browser.py
         env:
           DROPBRIDGE_RELAY_ONLY: ${{ matrix.mode == 'relay' && '1' || '0' }}
+      - run: python tests/test_local_preference.py
+        if: matrix.mode == 'relay'
       - run: python tests/test_layout.py
         if: matrix.mode == 'relay'

@@ -4,9 +4,9 @@ DropBridge is an open-source browser file-sharing app for sending files, links a
 
 **[Open DropBridge](https://dropbridge-6oq8.onrender.com/) · [File sharing and pairing guide](https://dropbridge-6oq8.onrender.com/guide)**
 
-**V1.3 web app** — a shared protocol foundation for future Android and Windows clients. Native applications are not yet available.
+**V1.4 web app** — a shared protocol foundation for future Android and Windows clients. Native applications are not yet available.
 
-## What works in V1.3
+## What works in V1.4
 
 - Calm light and dark themes, switchable from the header; your selection is saved locally in that browser.
 - Temporary invite-only room with a local QR image, deep link and 128-bit pairing code. The host approves or denies each device. Up to 8 devices including host. Quick pairing automatically displays a four-character room code when the host creates a room and separately random four-digit PIN (single use, valid for two minutes; regenerate or use QR as needed; preserve leading zeros). Both values are required, and different rooms may have the same room code with different PINs. Both users must compare the short authentication digits shown on their own devices and explicitly confirm; do not approve if they differ. The room-code/PIN combination is a lookup, not the encryption secret, and guessing attempts are rate-limited. The invite secret is transferred in encrypted form after the confirmation exchange.
@@ -17,6 +17,8 @@ DropBridge is an open-source browser file-sharing app for sending files, links a
 - Desktop: persistent right-side transfers dashboard (split-window sends/devices tabs), mobile: dedicated Devices / Send / Transfers tabs. Incoming offers open the inbox except while the independent chat view is active.
 - Stalled transfers show waiting/connection recovery state. A verified receiver reports its contiguous accepted chunk position, and the sender retransmits only the missing suffix (bounded retries, no duplicate writes). If a direct link drops, the app can reconnect or fall back to relay where the file fits the relay limit; large files require reconnection to direct. If recovery fails, the sender gets a Retry file action. Recovery only works while both approved devices remain in the same room and browser sessions; refresh, room exit, server restart, or long disconnection loses in-memory state. Disk writes are finalized only on full file completion.
 - No cloud file inbox, accounts, database or persistent server upload storage. Host departure ends the room. Connections must remain active; reconnect requires joining again. A room has a maximum 8-hour lifetime, an unapproved request expires after 2 minutes, and a file offer expires after 2 minutes.
+
+**V1.4:** Local host candidates get the first connection attempt, with STUN-enabled direct negotiation and encrypted relay fallback if needed. Direct file sends use a bounded four-chunk encryption pipeline and larger acknowledgement window; the recipient confirms acceptance over the direct channel when available. The route label depends on the selected ICE path, not just Wi-Fi membership. Physical transfer speeds are network/device-dependent.
 
 **Security caveat:** this is an early open-source implementation, not an independently audited messenger. Trust the website operator who serves the JavaScript and the people you approve. A party with the invitation secret can request access; do not post it publicly or send sensitive credentials. Opening files/links is your choice; verify unexpected content. The configurable STUN service (default Google public STUN) sees connection metadata/IP addresses. Set `STUN_URL=` to disable that external service when appropriate. Relay is deliberately bounded using non-lossy backpressure instead of dropping chunks at the previous rolling-minute quota. Default sustained relay budgets are 120 MiB/min per sender (~2 MiB/s) and 480 MiB/min across the server (~8 MiB/s), with small bursts; these are upper bounds, not paid traffic guarantees. The budgets count relayed encoded frames and are configurable via `RELAY_BYTES_PER_MINUTE` and `RELAY_GLOBAL_BYTES_PER_MINUTE`. Broadcasts share the sender budget. The server does not hold complete files. Direct speed depends on network and device. Cross-network connectivity is not guaranteed by WebRTC: fallback uses the server's bandwidth. A phone hotspot can be a local network, but Android/browser restrictions, client isolation, NAT/firewalls or inaccessible host candidates may prevent the devices from reaching each other directly. Check the actual route label; do not infer a local connection solely from sharing a hotspot. A measured 43 KiB/s relay transfer is far below the old quota, so increasing the file/rate allowance alone does not guarantee a speed improvement. Public free hosting and both devices' internet connections remain possible bottlenecks. There is no background clipboard permission bypass or automatic link execution.
 
@@ -59,7 +61,7 @@ Use `DROPBRIDGE_RELAY_ONLY=1` for restricted test environments where no ICE cand
 
 ## Updating from V1 / V1.1 / V1.2
 
-V1.3 uses protocol version 4. After deploying, refresh all browser tabs and recreate rooms; older open pages cannot join new sessions. The review-branch publisher supplied with the release refuses to overwrite a diverged main branch. Upload changes through a PR and wait for both CI jobs.
+V1.4 retains protocol version 4. After deploying, refresh all browser tabs and recreate rooms; older open pages cannot join new sessions. The review-branch publisher supplied with the release refuses to overwrite a diverged main branch. Upload changes through a PR and wait for both CI jobs.
 
 ## License
 

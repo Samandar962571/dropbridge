@@ -23,15 +23,16 @@ test('verified private host addresses and mDNS count as local evidence', async (
 });
 
 test('public, omitted, unspecified and carrier NAT addresses never imply local',async () => {
-  for (const address of ['8.8.8.8','172.32.1.6','100.64.0.5','0.0.0.0','2001:4860::1','::','::ffff:8.8.8.8',undefined]) {
+  for (const address of ['8.8.8.8','172.32.1.6','100.64.0.5','0.0.0.0','2001:4860::1','::','::ffff:8.8.8.8']) {
     assert.equal((await classify(candidate('L','host',address),candidate('R','host','other.local'))).kind,'direct',address);
   }
 });
 
-test('srflx/prflx and TURN use different route labels',async () => {
-  for (const t of ['srflx','prflx']) {
-    assert.equal((await classify(candidate('L','host','192.168.1.2'),candidate('R',t,'192.168.1.3'))).label,'Online direct');
-  }
+test('private peer-reflexive routes, server-reflexive routes and TURN are distinguished',async () => {
+  assert.equal((await classify(candidate('L','host','192.168.1.2'),candidate('R','prflx','192.168.1.3'))).label,'Local direct');
+  assert.equal((await classify(candidate('L','prflx','192.168.1.2'),candidate('R','prflx','8.8.8.8'))).label,'Online direct');
+  assert.equal((await classify(candidate('L','host','192.168.1.2'),candidate('R','srflx','192.168.1.3'))).label,'Online direct');
+  assert.equal((await classify(candidate('L','host',undefined),candidate('R','host','other.local'))).kind,'unknown');
   assert.equal((await classify(candidate('L','host','192.168.1.2'),candidate('R','relay','10.0.0.4'))).label,'TURN relay');
   assert.equal((await classify(candidate('L','relay','10.0.0.4'),candidate('R','host','192.168.1.2'))).kind,'relay');
 });

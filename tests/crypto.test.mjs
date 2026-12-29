@@ -71,3 +71,24 @@ test('bounded direct batch preserves sequence, partial final block and encrypted
  assert.equal((await prepareDirectBatch(file,0,1,encode)).length,1);
  await assert.rejects(prepareDirectBatch(file,6,64,encode));
 });
+
+import {verifyDevice,browserFileTrust,browserRememberFileDevice,browserForgetFileDevice} from '../web/device_identity.js';
+test('remembered file identity requires exact fresh ECDH-bound proof; revocation removes trust',async()=>{
+ const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+ const pub=bytesToB64(new Uint8Array(await crypto.subtle.exportKey('raw',keys.publicKey)));
+ const challenge={room:'a'.repeat(64),host:'b'.repeat(24),guest:'c'.repeat(24),nonce:randomId(),pair:(await makeIdentity()).pub};
+ const message='DropBridge/device/v1|'+challenge.room+'|'+challenge.guest+'|'+challenge.host+'|'+challenge.nonce+'|short|'+challenge.pair;
+ const sig=bytesToB64(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,new TextEncoder().encode(message))));
+ const data=new Map(),old=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)}});
+ try{
+  const first=await verifyDevice(pub,challenge,sig);assert.equal(first.valid,true);assert.equal(first.trusted,false);
+  browserRememberFileDevice(first.id,'My PC');assert.deepEqual(browserFileTrust(),[{id:first.id,name:'My PC'}]);
+  assert.equal((await verifyDevice(pub,challenge,sig)).trusted,true);
+  assert.equal((await verifyDevice(pub,{...challenge,pair:(await makeIdentity()).pub},sig)).valid,false);
+  assert.equal((await verifyDevice(pub,{...challenge,nonce:randomId()},sig)).valid,false);
+  const other=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+  assert.equal((await verifyDevice(bytesToB64(new Uint8Array(await crypto.subtle.exportKey('raw',other.publicKey))),challenge,sig)).valid,false);
+  browserForgetFileDevice(first.id);assert.equal((await verifyDevice(pub,challenge,sig)).trusted,false);
+ }finally{if(old)Object.defineProperty(globalThis,'localStorage',old);else delete globalThis.localStorage}
+});

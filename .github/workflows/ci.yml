@@ -1,5 +1,7 @@
 name: DropBridge CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_call]
+permissions:
+  contents: read
 jobs:
   regression:
     runs-on: ubuntu-latest
@@ -30,4 +32,6 @@ jobs:
       - run: python tests/test_trust_browser.py
         if: matrix.mode == 'relay'
       - run: python tests/test_layout.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_reconnect_browser.py
         if: matrix.mode == 'relay'

@@ -1,16 +1,22 @@
 name: DropBridge Windows desktop
-on: [push, pull_request, workflow_dispatch]
+on: [push, pull_request, workflow_dispatch, workflow_call]
+permissions:
+  contents: read
 jobs:
   package:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          architecture: x64
       - run: python -m pip install -r windows-requirements.txt pyinstaller
+      - name: Generate EXE version metadata
+        run: python installers/windows/version-info.py
       - name: Build portable desktop app
-        run: pyinstaller --noconfirm --clean --onedir --windowed --name DropBridge --icon web/dropbridge.ico --add-data "web;web" --collect-all webview --hidden-import pystray._win32 --hidden-import win32crypt desktop_launcher.py
+        run: pyinstaller --noconfirm --clean --onedir --windowed --name DropBridge --icon web/dropbridge.ico --version-file build/installer/version-info.txt --add-data "web;web" --collect-all webview --hidden-import pystray._win32 --hidden-import win32crypt desktop_launcher.py
       - name: Frozen package smoke test
         shell: pwsh
         run: |
@@ -18,8 +24,15 @@ jobs:
           $process = Start-Process -FilePath '.\dist\DropBridge\DropBridge.exe' -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
           if ($process.ExitCode -ne 0 -or !(Test-Path $report)) { throw 'Package self-test failed' }
           Get-Content $report
+      - name: Build installer and SHA-256 checksums
+        shell: pwsh
+        run: ./installers/windows/build-installer.ps1
+      - name: Install, reinstall and uninstall smoke test
+        shell: pwsh
+        run: ./installers/windows/smoke-installer.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: DropBridge-Windows-V2-preview
-          path: dist/DropBridge/
+          name: DropBridge-Windows-Setup
+          path: dist/release/
+          if-no-files-found: error
           retention-days: 14

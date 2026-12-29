@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="DropBridge">
- <rect x="8" y="8" width="240" height="240" rx="52" fill="#32684e"/>
+ <rect x="8" y="8" width="240" height="240" rx="52" fill="#3e48df"/>
  <path d="M45 94h155m-37-37 37 37-37 37M211 162H56m37-37-37 37 37 37" stroke="#fff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
 </svg>

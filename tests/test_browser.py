@@ -115,6 +115,13 @@ try:
   b.locator('#chat-open').click();b.locator('#chat-messages').get_by_text('Hello everyone',exact=True).wait_for()
   c.locator('#chat-open').click();c.locator('#chat-messages').get_by_text('Hello everyone',exact=True).wait_for()
   h.locator('#chat-messages').get_by_text('Delivered ✓',exact=False).wait_for()
+  # Acknowledgments and subsequent messages must not rebuild the existing
+  # chat DOM, which would invalidate selections and multiply rendering work.
+  h.evaluate("document.querySelector('#chat-messages .chat-message').dataset.retained='yes'")
+  h.locator('#chat-input').fill('Another group message');h.locator('#chat-send').click()
+  c.locator('#chat-messages').get_by_text('Another group message',exact=True).wait_for()
+  h.locator('#chat-messages').get_by_text('Another group message',exact=True).wait_for()
+  assert h.locator('#chat-messages .chat-message').first.get_attribute('data-retained')=='yes'
   h.locator('#chat-target').select_option(label='Phone')
   h.locator('#chat-input').fill('Private chat test');h.locator('#chat-send').click()
   b.locator('#chat-target option').filter(has_text='Laptop (1 new)').wait_for(state='attached');b.locator('#chat-target').select_option(label='Laptop (1 new)')

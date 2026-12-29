@@ -6,7 +6,7 @@ from aiohttp import ClientSession
 from desktop.clipboard import Clipboard,safe_auto_text
 from desktop.proxy import create_app,bind
 from desktop.identity import DeviceIdentity,verify
-from desktop.lan import private_ipv4,lan_url,select_recommended
+from desktop.lan import private_ipv4,lan_url,select_recommended,first_reachable
 from desktop.preferences import Preferences
 import tempfile
 class MemoryClipboard:
@@ -22,7 +22,9 @@ class Tests(unittest.TestCase):
     def test_theme_preferences(self):
         with tempfile.TemporaryDirectory() as path:
             self.assertEqual(Preferences(path).theme,"light")
+            Preferences(path).set_name("My Laptop")
             Preferences(path).set_theme("dark")
+            self.assertEqual(Preferences(path).name,"My Laptop")
             self.assertEqual(Preferences(path).theme,"dark")
             with self.assertRaises(ValueError):Preferences(path).set_theme("bad")
             Preferences(path).set_theme("light")
@@ -80,6 +82,19 @@ class Tests(unittest.TestCase):
         for x in ("https://example.com/hello","hello my friend","https://example.com/?page=2"):self.assertTrue(safe_auto_text(x),x)
 
 class ProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_reachability(self):
+        cancelled=asyncio.Event()
+        async def slow():
+            try:await asyncio.sleep(10)
+            finally:cancelled.set()
+        async def fast():
+            await asyncio.sleep(.02)
+            return True
+        self.assertTrue(await asyncio.wait_for(first_reachable(slow,fast),.5))
+        self.assertTrue(cancelled.is_set())
+        async def no():return False
+        async def fail():raise OSError()
+        self.assertFalse(await first_reachable(no,fail))
     async def test_recommendation(self):
         async def yes():return True
         async def no():return False
@@ -123,7 +138,7 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
                 async with s.get(url) as r:
                     self.assertEqual(r.status,200);body=await r.text()
                     token=re.search('name="dropbridge-native-token" content="([^"]+)"',body).group(1)
-                    self.assertIn("Windows V2 Preview",body)
+                    self.assertIn("Windows V2.1.0",body)
                 async with s.get(url,headers={"Host":"attacker.test"}) as r:self.assertEqual(r.status,403)
                 async with s.post(url+"/native/clipboard",json={"action":"paste"}) as r:self.assertEqual(r.status,403)
                 headers={"X-DropBridge-Native":token}

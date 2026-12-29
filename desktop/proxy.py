@@ -46,8 +46,8 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
         body=(root/"index.html").read_text(encoding="utf-8")
         metas=f'<meta name="dropbridge-native-token" content="{html.escape(token)}"><meta name="dropbridge-native-base" content="{html.escape(upstream)}">'
         if mode_control:metas+=f'<meta name="dropbridge-native-mode" content="{html.escape(mode_control.mode)}">'
-        if preferences:metas+=f'<meta name="dropbridge-native-theme" content="{preferences.theme}">'
-        body=body.replace("<head>","<head>"+metas,1).replace("· V2 preview","· Windows V2 Preview")
+        if preferences:metas+=f'<meta name="dropbridge-native-theme" content="{preferences.theme}"><meta name="dropbridge-native-name" content="{html.escape(preferences.name)}">'
+        body=body.replace("<head>","<head>"+metas,1).replace("· V2.1.0","· Windows V2.1.0")
         return web.Response(text=body,content_type="text/html")
     async def config(request):
         try:
@@ -65,6 +65,9 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             if action=="theme-set":
                 if preferences is None:raise ValueError("Theme persistence unavailable")
                 return web.json_response(preferences.set_theme(data.get("theme")))
+            if action=="name-set":
+                if preferences is None:raise ValueError("Name persistence unavailable")
+                return web.json_response(preferences.set_name(data.get("name")))
             if action=="mode-info":
                 if mode_control is None:raise ValueError("Mode controls unavailable")
                 return web.json_response(mode_control.info())

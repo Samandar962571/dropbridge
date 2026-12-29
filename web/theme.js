@@ -28,7 +28,7 @@
       }
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = dark ? "#151a17" : "#f6f7f4";
+    if (meta) meta.content = dark ? "#0f1322" : "#eceff7";
     var picker=document.getElementById("native-theme-select");
     if(picker)picker.value=root.dataset.theme;
     var button = document.getElementById("theme-toggle");

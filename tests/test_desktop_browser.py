@@ -45,7 +45,13 @@ try:
         b=pw.chromium.launch(executable_path=os.environ.get("DROPBRIDGE_CHROMIUM") or None,headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
         def page(url,label):
             c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True)
-            c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
+            c.add_init_script("""Object.defineProperty(window,'RTCPeerConnection',{value:undefined});
+            // Simulate delayed native clipboard permission setup while the JS
+            // polling interval runs; pending consent must not be reset.
+            const originalFetch=window.fetch.bind(window);
+            window.fetch=(url,options)=>{if(typeof url==='string'&&url.includes('/native/clipboard')&&options?.body){
+              try{if(JSON.parse(options.body).action==='configure')return new Promise((resolve,reject)=>setTimeout(()=>originalFetch(url,options).then(resolve,reject),1300));}catch{}
+            }return originalFetch(url,options);};""")
             page=c.new_page();page.goto(url);page.locator("#device").fill(label);return page
         h=page(proxy.apps[0][1],"Windows host");g=page(proxy.apps[1][1],"Windows guest")
         h.locator("#native-mode-controls").wait_for();h.locator("#native-mode-controls summary").click()
@@ -98,6 +104,35 @@ try:
         m.get_by_text("Encrypted relay ready",exact=True).wait_for(state="attached")
         h.locator("#text").fill("QR phone pairing test");h.locator("#text").press("Enter")
         m.get_by_text("QR phone pairing test",exact=True).wait_for()
+        # Both directions: automatic native source -> browser inbox; explicit
+        # tagged browser clipboard -> consented automatic native clipboard.
+        h.locator("#native-send").check();h.locator("#native-receive").check()
+        h.locator("#native-status").get_by_text("Enabled",exact=False).wait_for()
+        assert h.locator("#native-send").is_checked() and h.locator("#native-receive").is_checked()
+        proxy.clipboards[0].copy("Windows clipboard to phone test")
+        h.evaluate("window.DropBridgeClipboardWake()")
+        m.get_by_text("Windows clipboard to phone test",exact=True).wait_for()
+        row=m.locator("#transfers .transfer").filter(has_text="Windows clipboard to phone test")
+        assert row.get_by_role("button",name="Copy",exact=True).is_visible()
+        proxy.clipboards[0].copy("requirements")
+        h.locator("#native-status").get_by_text("Skipped single word",exact=False).wait_for()
+        assert not m.get_by_text("requirements",exact=True).count()
+        h.locator("#native-words").check();h.locator("#native-status").get_by_text("Enabled",exact=False).wait_for()
+        proxy.clipboards[0].copy("google");h.evaluate("window.DropBridgeClipboardWake()")
+        m.get_by_text("google",exact=True).wait_for()
+        h.locator("#native-words").uncheck();h.locator("#native-status").get_by_text("Enabled",exact=False).wait_for()
+        m.locator("#tab-send").click()
+        m.locator("#text").fill("Phone clipboard to Windows test");m.locator("#send-clipboard").click()
+        h.get_by_text("Phone clipboard to Windows test",exact=True).wait_for()
+        h.get_by_text("Copied to Windows clipboard ✓",exact=True).wait_for()
+        assert proxy.clipboards[0].value=="Phone clipboard to Windows test"
+        # Ordinary text remains a message, never an automatic clipboard edit.
+        m.locator("#text").fill("Ordinary phone message");m.locator("#send-text").click()
+        h.get_by_text("Ordinary phone message",exact=True).wait_for()
+        assert proxy.clipboards[0].value=="Phone clipboard to Windows test"
+        # Disable both before leaving; no automatic future sends.
+        h.locator("#native-pause").click()
+        print("Phone/Windows clipboard: delayed consent race, native wake, tagged manual send, ordinary text isolation: PASS")
         m.locator("#leave").click();m.locator("#setup").wait_for();mobile.close()
         h.locator("#peer-list").get_by_text("My phone",exact=True).wait_for(state="detached")
         print("QR invite opened by mobile browser, visible join banner, host approval and text: PASS")

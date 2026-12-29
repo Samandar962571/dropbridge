@@ -443,3 +443,13 @@ body:has(#chat-screen:not([hidden])) { overflow:hidden; }
 .native-theme-row select { padding:8px; border:1px solid var(--line); border-radius:7px; color:var(--text); background:var(--paper); font:inherit; }
 :root[data-native="true"] #theme-label { display:inline; }
 :root[data-native="true"] .theme-toggle { padding:5px 9px; }
+
+/* Clipboard actions fit narrow phone and split-window send panels. */
+.actions.clipboard-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.room-grid .actions.clipboard-actions > button { min-width:0; white-space:normal; }
+.actions.clipboard-actions #send-text { grid-column:1/-1; }
+#clipboard-help { display:block; margin-top:8px; line-height:1.45; }
+@media (min-width:1500px) {
+  .actions.clipboard-actions { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .actions.clipboard-actions #send-text { grid-column:auto; }
+}

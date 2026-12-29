@@ -318,9 +318,16 @@ async def security(request, handler):
           "X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY",
           "Permissions-Policy":"camera=(), microphone=(), geolocation=()",
           "Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"})
+        # API and direct static HTML aliases aren't public search landing pages.
+        # Invite links use a browser fragment, not a server-side room URL.
+        if request.path in {"/health", "/config", "/ws", "/assets/index.html", "/assets/guide.html", "/assets/robots.txt", "/assets/sitemap.xml"}:
+            response.headers["X-Robots-Tag"] = "noindex"
     return response
 
 async def index(request): return web.FileResponse(ROOT/"index.html")
+async def guide(request): return web.FileResponse(ROOT/"guide.html")
+async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
+async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
 async def health(request): return web.json_response({"ok":True,"version":"1.3.0","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT})
 def make_app():
@@ -328,6 +335,8 @@ def make_app():
     app[RELAY_PACER] = BytePacer(RELAY_GLOBAL_BYTES_PER_MINUTE, RELAY_GLOBAL_BURST)
     app.cleanup_ctx.append(context)
     app.router.add_get("/",index);app.router.add_get("/health",health)
+    app.router.add_get("/guide",guide)
+    app.router.add_get("/robots.txt",robots);app.router.add_get("/sitemap.xml",sitemap)
     app.router.add_get("/config",config);app.router.add_get("/ws",websocket)
     app.router.add_static("/assets",ROOT,show_index=False)
     return app

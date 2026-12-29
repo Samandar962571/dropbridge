@@ -5,3 +5,8 @@ __pycache__/
 .env
 
 *-preview.png
+
+.desktop-venv/
+build/
+dist/
+*.spec

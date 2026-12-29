@@ -1,0 +1,125 @@
+"""Browser/native-host remembered-device integration, isolated loopback."""
+import asyncio, os, sys, subprocess, time, threading, tempfile, urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+from desktop.clipboard import Clipboard
+from desktop.proxy import create_app,bind
+from desktop.identity import DeviceIdentity
+from test_desktop import MemoryClipboard,TestProtector
+PORT=18948;UPSTREAM=f"http://127.0.0.1:{PORT}"
+proc=subprocess.Popen([sys.executable,"server.py"],cwd=ROOT,env=dict(os.environ,PORT=str(PORT),STUN_URL="",DROPBRIDGE_LAN_MODE="1",RELAY_BYTES_PER_MINUTE=str(8*1024*1024*60),RELAY_GLOBAL_BYTES_PER_MINUTE=str(24*1024*1024*60)),stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
+loop=asyncio.new_event_loop();ready=threading.Event();store={};tmp=tempfile.TemporaryDirectory()
+identity=DeviceIdentity(Path(tmp.name)/"host",TestProtector());native_guest=DeviceIdentity(Path(tmp.name)/"guest",TestProtector());clip=MemoryClipboard()
+def serve():
+    asyncio.set_event_loop(loop)
+    async def start():
+        return [await bind(create_app(Clipboard(clip),identity=identity,upstream=UPSTREAM)),
+                await bind(create_app(Clipboard(MemoryClipboard()),identity=native_guest,upstream=UPSTREAM))]
+    store["apps"]=loop.run_until_complete(start());store["url"]=store["apps"][0][1];ready.set()
+    loop.run_forever()
+    for runner,url in store["apps"]:loop.run_until_complete(runner.cleanup())
+    loop.close()
+thread=None
+try:
+ for _ in range(100):
+    try:urllib.request.urlopen(UPSTREAM+"/health",timeout=.5);break
+    except Exception:time.sleep(.1)
+ else:raise RuntimeError("upstream unavailable")
+ import json
+ config=json.load(urllib.request.urlopen(UPSTREAM+"/config"));assert config["stun"]=="" and config["relayFileLimit"]==256*1024*1024
+ thread=threading.Thread(target=serve,daemon=True);thread.start();assert ready.wait(10)
+ with sync_playwright() as pw:
+    b=pw.chromium.launch(executable_path=os.environ.get("DROPBRIDGE_CHROMIUM") or None,headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+    def context():
+        c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True);c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})");return c
+    h=context().new_page();h.goto(store["url"]);h.locator("#device").fill("Native host")
+    h.locator("#create").click();h.locator("#copy-invite").click()
+    for _ in range(40):
+       if clip.value.startswith(UPSTREAM+"/#join="):break
+       h.wait_for_timeout(100)
+    invite=clip.value;assert invite.startswith(UPSTREAM+"/#join=")
+    c=context();g=c.new_page()
+    def request(page,remember=True):
+       page.goto(UPSTREAM);page.locator("#device").fill("Guest")
+       if remember:page.locator("#remember-join").check()
+       page.locator("#code").fill(invite);page.locator("#join").click()
+    request(g)
+    h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
+    assert not g.locator("#room").is_visible()
+    h.get_by_role("button",name="Approve & remember").click();g.locator("#room").wait_for()
+    h.get_by_role("button",name="Forget").first.wait_for()
+    g.locator("#leave").click();g.locator("#setup").wait_for()
+    # Fresh pending ID and nonce, same browser identity after full reload.
+    request(g);g.locator("#room").wait_for(timeout=20000)
+    assert h.locator("#requests .request").count()==0
+    g.locator("#leave").click();g.locator("#setup").wait_for()
+    # Same name from a fresh profile must not be auto-approved.
+    impostor=context().new_page();request(impostor)
+    h.get_by_text("Verified device ID",exact=False).wait_for()
+    assert not impostor.locator("#room").is_visible()
+    h.get_by_role("button",name="Decline").click();impostor.locator("#setup").wait_for()
+    # Revoke and verify the remembered device again needs approval.
+    h.locator("#native-trust-room").get_by_role("button",name="Forget").click()
+    h.locator("#native-trust-room").get_by_text("No remembered",exact=False).wait_for()
+    request(g);h.get_by_text("Verified device ID",exact=False).wait_for()
+    assert not g.locator("#room").is_visible()
+    h.get_by_role("button",name="Approve",exact=True).click();g.locator("#room").wait_for()
+    g.locator("#leave").click();g.locator("#setup").wait_for()
+    # First-time short pairing can remember a verified device, but still
+    # requires both users to compare/confirm the SAS.
+    h.locator("#short-pair-generate").click()
+    h.locator("#short-pair-details").wait_for()
+    short=h.locator("#short-pair-code").inner_text();pin=h.locator("#short-pair-pin").inner_text()
+    g.goto(UPSTREAM);g.locator("#device").fill("Guest");g.locator("#remember-join").check()
+    g.locator("#code").fill(short);g.locator("#pair-pin").fill(pin);g.locator("#join").click()
+    h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
+    host_sas=h.locator("#requests .pair-code");guest_sas=g.locator("#pair-confirm .pair-code")
+    guest_sas.wait_for();assert host_sas.inner_text()==guest_sas.inner_text()
+    h.get_by_role("button",name="Codes match — approve & remember",exact=True).click()
+    assert not g.locator("#room").is_visible()
+    g.get_by_role("button",name="Codes match",exact=True).click();g.locator("#room").wait_for()
+    g.locator("#leave").click();g.locator("#setup").wait_for()
+    # Remembered short join does not need a second host click. The guest
+    # still compares the displayed SAS before receiving the room secret.
+    h.locator("#short-pair-generate").click();h.locator("#short-pair-details").wait_for()
+    short=h.locator("#short-pair-code").inner_text();pin=h.locator("#short-pair-pin").inner_text()
+    g.goto(UPSTREAM);g.locator("#device").fill("Guest");g.locator("#remember-join").check()
+    g.locator("#code").fill(short);g.locator("#pair-pin").fill(pin);g.locator("#join").click()
+    h.get_by_role("button",name="Waiting for verification",exact=False).wait_for(timeout=20000)
+    assert not g.locator("#room").is_visible()
+    assert h.locator("#requests .pair-code").inner_text()==g.locator("#pair-confirm .pair-code").inner_text()
+    g.get_by_role("button",name="Codes match",exact=True).click();g.locator("#room").wait_for()
+    g.locator("#leave").click();g.locator("#setup").wait_for()
+    request(g);g.locator("#room").wait_for(timeout=20000)
+    g.locator("#leave").click();g.locator("#setup").wait_for()
+    # Native peer uses its DPAPI-backed identity (test protector only here).
+    n=context().new_page();native_url=store["apps"][1][1]
+    def native_request():
+        n.goto(native_url);n.locator("#device").fill("Native guest");n.locator("#remember-join").check()
+        n.locator("#code").fill(invite);n.locator("#join").click()
+    native_request()
+    h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
+    h.get_by_role("button",name="Approve & remember").click();n.locator("#room").wait_for()
+    n.locator("#leave").click();n.locator("#setup").wait_for()
+    native_request();n.locator("#room").wait_for(timeout=20000)
+    # Real encrypted file through the local-only relay, past the 50 MiB
+    # public relay cap. Both ends use bundled Windows UI via local proxies.
+    data=bytes(range(256))*(64*1024*1024//256)
+    with tempfile.TemporaryDirectory() as td:
+        path=Path(td)/"offline-64mib.bin";path.write_bytes(data)
+        n.locator("#files").set_input_files(str(path));n.locator("#send-files").click()
+        row=h.locator("#transfers .transfer").filter(has_text="offline-64mib.bin")
+        row.get_by_role("button",name="Accept once").click()
+        link=row.get_by_text("Download file");link.wait_for(timeout=120000)
+        with h.expect_download() as downloaded:link.click()
+        assert downloaded.value.path().read_bytes()==data
+        assert "LAN relay" in row.inner_text()
+        n.locator("#transfers .transfer").filter(has_text="offline-64mib.bin").get_by_text("Delivered ✓",exact=False).wait_for()
+    print("64 MiB offline local relay byte-exact: PASS")
+    h.locator("#leave").click();n.locator("#setup").wait_for()
+    print("Offline local config + browser/native persistent identity, first explicit remember, fresh challenge auto-rejoin, same-name impostor rejected, revoke, short SAS + remember: PASS")
+    b.close()
+finally:
+ if thread:loop.call_soon_threadsafe(loop.stop);thread.join(10)
+ tmp.cleanup();proc.terminate();proc.wait()

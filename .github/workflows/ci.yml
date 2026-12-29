@@ -15,14 +15,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: pip install -r requirements.txt playwright
+      - run: pip install -r requirements.txt playwright cryptography
       - run: python tests/test_server.py
+      - run: python tests/test_desktop.py
       - run: node --test tests/crypto.test.mjs tests/network.test.mjs
       - run: playwright install --with-deps chromium
       - run: python tests/test_browser.py
         env:
           DROPBRIDGE_RELAY_ONLY: ${{ matrix.mode == 'relay' && '1' || '0' }}
       - run: python tests/test_local_preference.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_desktop_browser.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_trust_browser.py
         if: matrix.mode == 'relay'
       - run: python tests/test_layout.py
         if: matrix.mode == 'relay'

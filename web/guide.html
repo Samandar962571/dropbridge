@@ -16,12 +16,13 @@
   <meta name="twitter:title" content="How to transfer files between a phone and PC">
   <meta name="twitter:description" content="Learn how to use DropBridge, pair devices and understand direct and relay transfer limits.">
   <script src="/assets/theme.js"></script>
+  <link rel="icon" type="image/svg+xml" href="/assets/dropbridge.svg">
   <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
   <header>
     <div class="header-inner">
-      <a href="/" class="brand"><span class="logo" aria-hidden="true">⇄</span>DropBridge</a>
+      <a href="/" class="brand"><img class="brand-icon" src="/assets/dropbridge.svg" width="34" height="34" alt="">DropBridge</a>
       <span class="status">File sharing guide</span>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false"><span id="theme-label">Dark</span><span id="theme-icon" aria-hidden="true">◐</span></button>
     </div>
@@ -42,7 +43,7 @@
       <h2>Send a file from a phone to a computer</h2>
       <ol>
         <li>Open <a href="/">DropBridge</a> on the receiving computer and create a room. Use a device name you recognize.</li>
-        <li>Scan the room's QR code with the other device or open the full invite link. Alternatively, open DropBridge on that device, enter the four-character room code and the four-digit PIN, then compare the verification digits on both screens. Room codes and PINs expire; create a new one if needed.</li>
+        <li>Scan the room's QR code with the other device or open the full invite link, then tap Join invitation. If you are using Windows offline LAN mode, join with the other Windows app and the host's displayed private IP; phone browsers require online mode and HTTPS. Alternatively, open DropBridge on that device, enter the four-character room code and the four-digit PIN, then compare the verification digits on both screens. Room codes and PINs expire; create a new one if needed.</li>
         <li>Check the device and approve it in the host's room. Do not approve an unexpected device.</li>
         <li>Select the recipient, choose files, then tap <strong>Send selected files</strong>. The receiving device can accept and download the files. Keep both browser sessions open until the transfer completes.</li>
       </ol>
@@ -76,6 +77,6 @@
     </section>
     <a class="guide-action" href="/">Open DropBridge</a>
   </main>
-  <footer><span>DropBridge <span class="muted">· V1.4</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
+  <footer><span>DropBridge <span class="muted">· V2 preview</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
 </body>
 </html>

@@ -1,0 +1,91 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Canonical shared app version. Numerical version code increases with each release.
+def packageVersion = new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+def versionMatch = packageVersion =~ /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/
+if (!versionMatch.matches()) throw new GradleException('Invalid version in package.json')
+def major = versionMatch[0][1].toInteger()
+def minor = versionMatch[0][2].toInteger()
+def patch = versionMatch[0][3].toInteger()
+def code = major * 1000000L + minor * 1000L + patch
+if (minor > 999 || patch > 999 || code < 1 || code > 2100000000L) {
+    throw new GradleException('Version components exceed Android versionCode bounds')
+}
+
+// No signing keys in the repository. A future durable release can supply these
+// environment variables from a private keystore and CI secrets. Until then the
+// preview APK is explicitly a regular debug-signed build, not a production release.
+def signingEnv = [
+    store: System.getenv('DROPBRIDGE_ANDROID_KEYSTORE'),
+    storePassword: System.getenv('DROPBRIDGE_ANDROID_STORE_PASSWORD'),
+    alias: System.getenv('DROPBRIDGE_ANDROID_KEY_ALIAS'),
+    keyPassword: System.getenv('DROPBRIDGE_ANDROID_KEY_PASSWORD')
+]
+def releaseSigning = signingEnv.values().every { it }
+if (signingEnv.values().any { it } && !releaseSigning) {
+    throw new GradleException('Incomplete Android release-signing environment')
+}
+
+android {
+    namespace 'io.dropbridge.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.dropbridge.app'
+        minSdk 26
+        targetSdk 35
+        versionCode = Math.toIntExact(code)
+        versionName = packageVersion
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // Optional ABI-specific test build; CI/publication still produce universal APK.
+        if (project.hasProperty('dropbridgeAbi')) {
+            def abi = project.property('dropbridgeAbi').toString()
+            if (!(abi in ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'])) throw new GradleException('Invalid ABI')
+            ndk { abiFilters abi }
+        }
+    }
+
+    signingConfigs {
+        if (releaseSigning) {
+            release {
+                storeFile file(signingEnv.store)
+                storeType 'PKCS12'
+                storePassword signingEnv.storePassword
+                keyAlias signingEnv.alias
+                keyPassword signingEnv.keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (releaseSigning) signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        buildConfig true
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'io.github.webrtc-sdk:android:150.7871.10'
+    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    // Android's org.json classes are stubbed on the JVM; local protocol tests use
+    // this real implementation. It is not packaged into Android.
+    testImplementation 'org.json:json:20240303'
+}

@@ -16,7 +16,7 @@ jobs:
       - name: Generate EXE version metadata
         run: python installers/windows/version-info.py
       - name: Build portable desktop app
-        run: pyinstaller --noconfirm --clean --onedir --windowed --name DropBridge --icon web/dropbridge.ico --version-file build/installer/version-info.txt --add-data "web;web" --collect-all webview --hidden-import pystray._win32 --hidden-import win32crypt desktop_launcher.py
+        run: pyinstaller --noconfirm --clean --onedir --windowed --name DropBridge --icon web/dropbridge.ico --version-file build/installer/version-info.txt --add-data "web;web" --collect-all webview --hidden-import pystray._win32 --hidden-import win32crypt --hidden-import win32pipe --hidden-import win32file --hidden-import win32security --hidden-import win32api --hidden-import pywintypes desktop_launcher.py
       - name: Frozen package smoke test
         shell: pwsh
         run: |

@@ -24,30 +24,39 @@
   <script defer src="/assets/layout.js"></script>
 <meta name="google-site-verification" content="iPu_-P5G_0KA2j4W1pwIghcn6VWC-fWPDHF-NxZvG3o">
 </head>
-<body>
+<body class="toss-app">
   <header>
     <div class="header-inner">
-      <a href="/" class="brand"><img class="brand-icon" src="/assets/dropbridge.svg" width="34" height="34" alt="">DropBridge</a>
+      <a href="/" class="brand"><img class="brand-icon" src="/assets/dropbridge.svg" width="34" height="34" alt=""><span class="brand-name">DropBridge</span></a>
       <div class="status"><span id="state-dot"></span><span id="state">Not connected</span></div>
       <button id="inbox-jump" class="linkbtn" hidden>Inbox <span class="inbox-count" id="inbox-count" hidden aria-hidden="true">0</span><span aria-hidden="true">›</span></button>
+      <label class="sr-only" for="workspace-mode">Workspace mode</label><select id="workspace-mode" aria-label="Workspace mode"><option value="normal">Normal</option><option value="chat">Chat</option><option value="clipboard">Clipboard</option></select><button id="settings-open" class="secondary settings-button" type="button" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/><circle cx="12" cy="12" r="7"/></svg></button>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false" title="Switch to dark theme"><span id="theme-icon" aria-hidden="true"><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13.1A9 9 0 0 1 10.9 3a9.1 9.1 0 1 0 10.1 10.1Z"/></svg><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg></span><span id="theme-label">Dark</span></button>
     </div>
   </header>
   <main>
+    <nav id="toss-shell-nav" class="toss-nav" aria-label="DropBridge navigation" hidden>
+      <button id="nav-home" type="button" aria-current="page">Home</button>
+      <button id="nav-send" type="button" aria-controls="send-panel" disabled>Send</button>
+      <button id="nav-chat" type="button" aria-haspopup="dialog" aria-controls="chat-screen" disabled>Chat</button>
+      <button id="nav-transfers" type="button" aria-controls="transfers-panel" disabled>Transfers</button>
+      <button id="nav-devices" type="button" aria-controls="settings-dialog" aria-haspopup="dialog">Devices</button>
+    </nav>
     <section class="intro">
       <h1>Share files between phones and computers</h1>
-      <p class="web-intro">Send files, links and text between devices in your browser, without an account. <a class="public-link windows-release" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">Get the Windows app ↗</a></p><p class="native-intro">A private workspace for files, text, links and trusted clipboard sharing.</p>
+      <p class="web-intro">Send files, links and text between devices in your browser, without an account. <a class="public-link windows-release" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">Get Windows &amp; Android apps ↗</a></p><p class="native-intro">A private workspace for files, text, links and trusted clipboard sharing.</p>
     </section>
     <div id="secure-warning" class="notice" hidden>This offline LAN address requires the DropBridge desktop app. Phone browsers need the HTTPS website; on your computer leave this room and choose Online / Auto before scanning a new QR. Offline phone support requires a native mobile app.</div>
     <section id="setup" class="setup-panel card">
+      <section id="external-share-home" class="external-share-panel" hidden><h2 id="external-count-home">Files ready to share</h2><p>Scan the sender QR and approve the intended device. Only the files selected through Windows are offered automatically; the receiver still approves.</p><div id="external-list-home"></div><button id="external-start-room" class="primary" type="button">Show QR / start sender room</button><small>Or use Join a room / Nearby devices below.</small></section>
       <div class="identity-row">
-        <div><label for="device">Your device name</label><small>Shown to devices in your room.</small></div>
+        <div><label for="device">Your device name</label><small>Saved on this device. Change it anytime; no need to enter it again.</small></div>
         <input id="device" maxlength="32" placeholder="My laptop" autocomplete="off">
       </div>
-      <section id="native-identity" class="native-panel" hidden>
+      <details id="native-identity" class="native-panel native-advanced" hidden><summary>Windows connection settings</summary>
         <b id="native-mode">Windows mode</b>
         <small id="native-mode-reason"></small>
-        <div class="native-theme-row"><label for="native-theme-select">App appearance</label><select id="native-theme-select"><option value="light">Light theme</option><option value="dark">Dark theme</option></select></div>
+        <div class="native-theme-row"><label for="native-theme-select">App appearance</label><select id="native-theme-select"><option value="light">Toss</option><option value="dark">Dark</option><option value="indigo">Indigo</option><option value="mint">Mint</option><option value="sunset">Sunset</option><option value="mono">Mono</option></select></div>
         <details id="native-mode-controls" hidden><summary>Connection settings · change mode</summary><div class="native-mode-fields">
           <label for="native-mode-select">Connection mode</label>
           <select id="native-mode-select"><option value="auto">Auto (recommended)</option><option value="online">Online · phones and computers</option><option value="host">Host offline LAN · Windows</option><option value="join">Join offline LAN · Windows</option></select>
@@ -57,25 +66,27 @@
           <small>Auto uses online pairing when available and tries direct LAN transfers first. Offline LAN works between Windows apps. Change modes before creating/joining a room.</small>
         </div></details>
         <small>Device ID: <code id="native-device-id">Loading…</code></small><small>Closing the window keeps DropBridge in the system tray. Use the tray menu to pause clipboard sync or quit.</small><a class="public-link" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">Check for app updates ↗</a>
-        <label><input id="trust-auto" type="checkbox" checked> Auto-approve verified remembered devices (new invite required)</label>
-        <details class="native-remember-details"><summary>Remembered devices</summary><small>Remember only devices you personally recognize. A fresh invitation is needed for a new session. Verified remembered devices can send files automatically; you can revoke this at any time.</small><div id="native-trust-home"></div></details>
-      </section>
-      <div id="invite-banner" class="invite-banner" role="status" hidden><b>Invitation received ✓</b><p>Your other device is waiting. Give this device a name or use the default, then tap Join invitation. The host still needs to approve you.</p><label class="remember-join"><input id="invite-remember" type="checkbox"> Let the host remember this device for future joins and automatic file acceptance</label><button id="invite-join" type="button" class="primary">Join invitation</button> <button id="invite-dismiss" type="button" class="linkbtn">Dismiss invitation</button></div>
+
+        <details class="native-remember-details"><summary>Remembered devices</summary><small>Remember only devices you personally recognize. Trusted hosts can be rejoined using their current PIN. Verified remembered devices can send files automatically; you can revoke this at any time.</small><div id="native-trust-home"></div></details>
+      </details>
+      <section id="nearby-panel" class="nearby-panel native-panel" hidden><div class="panel-heading"><div><h2>Nearby devices</h2><small>Connect over your local network, no QR or PIN needed.</small></div><button id="nearby-scan" class="secondary" type="button">Refresh</button></div><div id="nearby-devices" aria-live="polite"></div><small id="nearby-result">Start a local room on the other device, then refresh.</small><button id="nearby-host" class="primary" type="button">Start nearby room</button></section>
+      <div id="invite-banner" class="invite-banner" role="status" hidden><b>Invitation received ✓</b><p>Your other device is waiting. Your saved device name is ready. Tap Join invitation. The host still needs to approve you.</p><label class="remember-join"><input id="invite-remember" type="checkbox" checked> Remember this verified connection for future PIN joins and automatic file acceptance on both devices</label><button id="invite-join" type="button" class="primary">Join invitation</button> <button id="invite-dismiss" type="button" class="linkbtn">Dismiss invitation</button></div>
       <div class="setup-options">
         <section class="setup-option">
           <h2>Create a room</h2>
           <p>Invite your other devices or friends using a QR code or link.</p>
-          <label class="remember-join"><input id="host-file-identity" type="checkbox"> Let approved devices remember this host for automatic files</label><button id="create" class="primary">Create room</button>
+          <button id="create" class="primary">Create room</button><button id="receive-direct" class="secondary" type="button">Receive with QR</button>
         </section>
         <section class="setup-option">
           <h2>Join a room</h2>
           <p>Enter the 4-character room code and PIN, or use the full invite link.</p>
           <label for="code" class="sr-only">Invitation code or link</label>
           <div class="join-row"><input id="code" placeholder="Room code or invite link" autocomplete="off" spellcheck="false"><button id="join" class="secondary">Join</button></div>
-          <label class="remember-join"><input id="remember-join" type="checkbox"> Allow host to remember this device for future joins and automatic file acceptance</label><small id="join-device-id"></small>
+
           <div id="pair-pin-row" class="pair-pin-row" hidden><label for="pair-pin">4-digit PIN</label><input id="pair-pin" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" autocomplete="off" placeholder="0000" enterkeyhint="go"></div>
         </section>
       </div>
+      <section id="trusted-host-panel" class="native-panel" hidden><b>Remembered hosts</b><small>Choose a host you previously trusted. Enter the Trusted device PIN displayed on that device. Both remembered identities must still verify.</small><div id="trusted-host-list"></div><div id="trusted-pin-form" class="pair-pin-row" hidden><label for="trusted-pin">Join <strong id="trusted-host-selected"></strong></label><input id="trusted-pin" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="0000" enterkeyhint="go"><button id="trusted-join" type="button" class="primary">Join with PIN</button><button id="trusted-cancel" type="button" class="linkbtn">Cancel</button></div></section>
       <section id="web-trust-home-panel" class="native-panel" hidden><b>Remembered file senders</b><small>These verified devices can send you files automatically. Forget a device to require approval again.</small><div id="web-trust-home"></div></section><div class="setup-note"><span aria-hidden="true">ⓘ</span> Keep both devices connected while sharing. The room host approves new devices.</div>
     </section>
     <section id="waiting" class="card waiting" hidden>
@@ -85,7 +96,7 @@
     </section>
     <section id="pair-confirm" class="card pair-confirm" aria-label="Verify pairing" hidden></section>
     <section id="room" hidden>
-      <div class="room-heading"><div><h1 id="room-title">Private room</h1><p id="room-description">Send files, links and text between your devices</p></div><div class="room-actions"><button id="chat-open" class="secondary" type="button" aria-haspopup="dialog" aria-controls="chat-screen"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.9-.9L3 20l1-4.7a8.5 8.5 0 1 1 16.5-3.8Z"/></svg><span>Chat</span><span class="chat-unread" id="chat-unread" hidden aria-hidden="true">0</span></button><button id="leave" class="danger">Leave room</button></div></div>
+      <div class="room-heading"><div><small class="toss-room-kicker">DropBridge</small><h1 id="room-title">Private room</h1><p id="room-description">Send files, links and text between your devices</p></div><div class="room-actions"><button id="chat-open" class="secondary" type="button" aria-haspopup="dialog" aria-controls="chat-screen"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.9-.9L3 20l1-4.7a8.5 8.5 0 1 1 16.5-3.8Z"/></svg><span>Chat</span><span class="chat-unread" id="chat-unread" hidden aria-hidden="true">0</span></button><button id="leave" class="danger">Leave room</button></div></div>
       <div class="connection-bar" aria-label="Room connection">
         <div class="connection-self"><b id="connection-self-name">Your device</b><small id="connection-self-role">You</small><div id="room-state-slot"></div></div>
         <div class="connection-track" aria-hidden="true"></div>
@@ -94,22 +105,25 @@
         <div class="connection-peers" id="connection-peers"><b>Waiting for a device</b><small>Share the room invitation</small></div>
       </div>
       <nav id="room-nav" class="room-nav" role="tablist" aria-label="Room sections" hidden>
-        <button class="room-tab" id="tab-devices" type="button" role="tab" aria-controls="devices-panel" aria-selected="false"><span class="tab-symbol" aria-hidden="true">◫</span><span>Devices</span><span class="tab-counter" id="devices-count" hidden aria-hidden="true">0</span></button>
+        <button class="room-tab" id="tab-home" type="button" role="tab" aria-controls="room-title connection-peers" aria-selected="false"><span class="tab-symbol" aria-hidden="true">⌂</span><span>Home</span></button>
         <button class="room-tab" id="tab-send" type="button" role="tab" aria-controls="send-panel" aria-selected="true"><span class="tab-symbol" aria-hidden="true">↑</span><span>Send</span></button>
+        <button class="room-tab" id="tab-chat" type="button" role="tab" aria-haspopup="dialog" aria-controls="chat-screen" aria-selected="false"><span class="tab-symbol" aria-hidden="true">▢</span><span>Chat</span></button>
         <button class="room-tab" id="tab-transfers" type="button" role="tab" aria-controls="transfers-panel" aria-selected="false"><span class="tab-symbol" aria-hidden="true">≡</span><span>Transfers</span><span class="tab-counter" id="transfers-count" hidden aria-hidden="true">0</span></button>
+        <button class="room-tab" id="tab-devices" type="button" role="tab" aria-controls="devices-panel" aria-selected="false"><span class="tab-symbol" aria-hidden="true">◫</span><span>Devices</span><span class="tab-counter" id="devices-count" hidden aria-hidden="true">0</span></button>
       </nav>
       <div class="grid room-grid" id="room-grid">
         <article class="card connections" id="devices-panel">
           <h2 id="devices-panel-title">Add a device</h2>
-          <div id="requests"></div>
+          <p id="external-qr-note" class="external-share-panel" hidden>Windows direct share: approve only the device you want to receive these files. It will be offered the files automatically.</p><div id="requests"></div>
           <div id="invite" hidden>
             <div class="invite-wrap">
-              <div id="qr" aria-label="Invitation QR"></div>
+              <button id="qr-toggle" class="qr-toggle secondary" type="button" aria-expanded="true" aria-controls="qr" title="Collapse or expand invitation QR"><span id="qr" aria-label="Invitation QR"></span><span id="qr-toggle-label">− Hide QR</span></button>
               <p id="invite-instructions">Scan with your phone camera.</p>
               <button id="copy-invite" class="primary">Copy invite link</button>
-              <div class="short-pair"><button id="short-pair-generate" class="secondary" type="button">New room code and PIN</button><div id="short-pair-details" class="short-pair-details" hidden><div><small>ROOM CODE</small><p id="short-pair-code" class="pair-code short-pair-code" aria-live="polite"></p></div><div><small>PRIVATE PIN</small><p id="short-pair-pin" class="pair-code short-pair-code"></p></div></div><small id="short-pair-info">For manual pairing. Verify the device before approving.</small></div>
-              <div class="code-actions"><button id="show-code" class="linkbtn">Show full invite code</button><button id="copy-code" class="linkbtn">Copy full code</button></div>
-              <p id="phrase" hidden class="pair-code"></p>
+              <label id="nearby-visible-row" hidden><input id="nearby-visible" type="checkbox"> Discoverable nearby</label><small id="nearby-visible-status" hidden>Nearby connections still require your approval.</small>
+              <div id="trusted-room-pin-panel" class="short-pair trusted-room-pin-panel" hidden><small>TRUSTED DEVICE PIN</small><p id="trusted-room-pin" class="pair-code short-pair-code" aria-live="polite"></p><small>Use this PIN on the remembered-host list. Valid for this room; identity verification is still required.</small><button id="trusted-pin-rotate" type="button" class="linkbtn">Change trusted PIN</button></div><div class="short-pair"><button id="short-pair-generate" class="secondary" type="button">New room code and PIN</button><div id="short-pair-details" class="short-pair-details" hidden><div><small>ROOM CODE</small><p id="short-pair-code" class="pair-code short-pair-code" aria-live="polite"></p></div><div><small>PRIVATE PIN</small><p id="short-pair-pin" class="pair-code short-pair-code"></p></div></div><small id="short-pair-info">For manual pairing. Verify the device before approving.</small></div>
+              <details class="invite-more"><summary>More invitation options</summary><div class="code-actions"><button id="show-code" class="linkbtn">Show full invite code</button><button id="copy-code" class="linkbtn">Copy full code</button></div>
+              <p id="phrase" hidden class="pair-code"></p></details>
               <small>Only share with people you trust.</small>
             </div>
           </div>
@@ -117,13 +131,14 @@
           <section class="connected-list" aria-label="Connected devices"><h3>Devices <span id="count" class="badge">0</span></h3><div id="peer-list"></div></section>
         </article>
         <article class="card sharing" id="send-panel">
-          <h2>Send</h2>
+          <h2>Send</h2><section id="external-share-room" class="external-share-panel" hidden><b id="external-count-room">Files ready to review</b><div id="external-list-room"></div><button id="external-send" type="button" class="primary" disabled>Send queued files</button><button id="external-review" type="button" class="secondary">Add files to draft</button><small>Direct sharing requires receiver approval. Older receivers require explicit review as ordinary files and use their own auto-accept settings.</small><p id="external-auto-status" aria-live="polite"></p><button id="external-cancel-auto" type="button" class="linkbtn" hidden>Cancel automatic share</button></section>
           <div class="recipient-box"><div id="recipient-list" aria-label="Recipients"></div><div class="recipient-buttons"><button id="all" class="linkbtn">Select all</button><button id="none" class="linkbtn">Clear</button></div></div>
           <label for="text" class="sr-only">Text or link</label>
           <textarea id="text" enterkeyhint="send" maxlength="16000" placeholder="Type or paste text or a link…"></textarea>
           <div class="composer-toolbar">
             <small class="send-key-hint">Enter to send, Shift + Enter for a new line</small>
             <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose files or drop them here"><span>Attach file</span><input id="files" type="file" multiple hidden></div>
+            <button id="media-picker" class="secondary" type="button" aria-label="Choose photos or videos">Photos / videos</button><input id="media-files" type="file" accept="image/*,video/*" multiple hidden>
             <button id="send-text" class="primary" aria-label="Send text">Send</button>
           </div>
           <div id="selected-files"></div>
@@ -131,17 +146,10 @@
           <small id="direct-limit" class="file-limit">Up to 1 GiB direct when supported · 50 MiB relay</small>
           <div class="actions clipboard-actions"><button id="paste" class="secondary">Paste clipboard</button><button id="send-clipboard" class="secondary" type="button">Send as clipboard</button></div>
           <small id="clipboard-help">Send as clipboard lets an opted-in Windows recipient auto-copy text. Phone browsers require a tap to paste or copy; background clipboard monitoring is unavailable.</small>
-          <section id="native-clipboard" class="native-panel clipboard-panel" hidden>
-            <div class="clipboard-title"><h3>Windows clipboard sync</h3><button id="native-pause" type="button" class="secondary">Pause sync</button></div>
-            <label class="switch-row"><input id="native-send" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span class="switch-copy"><b>Share new clipboard text</b><small>To selected trusted devices</small></span></label>
-            <label class="switch-row"><input id="native-receive" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span class="switch-copy"><b>Auto-copy incoming text</b><small>From selected trusted devices</small></span></label>
-            <label class="switch-row"><input id="native-words" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span class="switch-copy"><b>Include short single words</b><small>May include simple passwords</small></span></label>
-            <small id="native-status" role="status" aria-live="polite">Clipboard sync paused</small>
-            <small>Only for this room. Copy fresh ordinary text after enabling. Old text, likely secrets and codes are skipped. Pause before copying private data.</small>
-          </section>
+          <div id="clipboard-summary" class="clipboard-summary" hidden><p>Sync new text with a device you authorize.</p><button id="clipboard-settings" class="secondary" type="button">Configure clipboard sync</button></div>
         </article>
         <article class="card transfers" id="transfers-panel">
-          <div class="transfer-heading"><h2>Transfers</h2><button id="clear-finished" class="linkbtn" type="button" title="Keep active transfers and files awaiting download or discard">Clear finished</button></div>
+          <div class="transfer-heading"><h2>Transfers</h2><button id="download-all" class="secondary" type="button" hidden>Download all (ZIP)</button><button id="clear-finished" class="linkbtn" type="button" title="Keep active transfers and files awaiting download or discard">Clear finished</button></div>
           <p id="empty" class="empty">Nothing shared yet. Unknown senders need approval. Remembered senders can send automatically.</p>
           <div id="transfers" aria-live="polite" aria-relevant="additions" aria-label="Transfer history"></div>
         </article>
@@ -155,11 +163,40 @@
         <div><h3>3. Send files and text</h3><p>Choose your recipients and send. Receivers can accept a file offer and download it, or use the chat feature.</p></div>
       </div>
       <p>DropBridge tries a direct device-to-device connection first, with an encrypted relay fallback where available. Direct transfers support up to 1 GiB with compatible disk saving; relay files are limited to 50 MiB. Actual limits and speed depend on your browser, device and connection.</p>
-      <div class="public-links"><a class="public-link" href="/guide">Read the file sharing and pairing guide →</a><a class="public-link windows-release" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">Windows downloads · GitHub Releases ↗</a></div>
+      <div class="public-links"><a class="public-link" href="/guide">Read the file sharing and pairing guide →</a><a class="public-link windows-release" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">Windows &amp; Android downloads · GitHub Releases ↗</a></div>
     </section>
     <div class="notice" id="notice" hidden role="status"></div>
   </main>
-  <footer><span>DropBridge <span class="muted">· V2.1.0</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-header"><div><h2 id="settings-title">Settings</h2><p>Keep sharing simple and safe.</p></div><button id="settings-close" type="button" class="secondary" aria-label="Close settings">×</button></div>
+    <div class="settings-body">
+      <section id="toss-appearance" class="toss-appearance" aria-labelledby="appearance-title">
+        <h3 id="appearance-title">Appearance</h3>
+        <label for="theme-picker">Theme</label>
+        <select id="theme-picker">
+          <option value="light">Toss</option><option value="dark">Dark</option><option value="indigo">Indigo</option>
+          <option value="mint">Mint</option><option value="sunset">Sunset</option><option value="mono">Mono</option>
+        </select>
+      </section>
+      <h3>Connections</h3>
+      <label class="setting-option"><input id="auto-files" type="checkbox" role="switch" checked><span><b>Auto accept file transfer</b><small>Verified remembered devices by default. Chat attachments require separate permission for this session.</small></span></label>
+      <label class="setting-option"><input id="auto-send" type="checkbox" role="switch"><span><b>Auto-send attached files</b><small>Off by default. When enabled, new files attached or dropped in Send are offered immediately to your explicitly selected connected recipients. Windows direct sharing offers only to its chosen device.</small></span></label>
+      <label class="setting-option"><input id="web-trust-auto" type="checkbox" role="switch" checked><span><b>Auto accept joining requests</b><small>Verified remembered devices only; unknown devices still need approval.</small></span></label>
+      <input id="trust-auto" type="checkbox" hidden checked aria-hidden="true">
+      <label class="setting-option"><input id="remember-join" type="checkbox" checked><span><b>Remember verified host on next join</b><small>Skip complex pairing on future connections.</small></span></label><small id="join-device-id"></small>
+      <label class="setting-option"><input id="host-file-identity" type="checkbox" checked><span><b>Allow approved devices to remember future rooms</b><small>Future trusted joins and files can be faster.</small></span></label>
+      <div id="clipboard-settings-slot">          <section id="native-clipboard" class="native-panel clipboard-panel" hidden>
+            <div class="clipboard-title"><h3>Windows clipboard sync</h3><button id="native-pause" type="button" class="secondary">Pause sync</button></div>
+            <label class="switch-row"><input id="native-send" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span class="switch-copy"><b>Share new clipboard text</b><small>To selected trusted devices</small></span></label>
+            <label class="switch-row"><input id="native-receive" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span class="switch-copy"><b>Auto-copy incoming text</b><small>From selected trusted devices</small></span></label>
+            <label class="switch-row"><input id="native-words" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span class="switch-copy"><b>Include short single words</b><small>May include simple passwords</small></span></label>
+            <small id="native-status" role="status" aria-live="polite">Clipboard sync paused</small>
+            <small>Only for this room. Copy fresh ordinary text after enabling. Old text, likely secrets and codes are skipped. Pause before copying private data.</small>
+          </section></div>
+      <section id="web-clipboard-settings"><h3>Clipboard</h3><p>Browsers can only read copied text with your active permission. Use Paste clipboard and Send as clipboard. Background clipboard sync is available in the Windows app.</p></section>
+    </div>
+  </dialog>
+  <footer><span>DropBridge <span class="muted">· V2.2.3</span></span><span>Invite-only rooms · No files stored on the server</span></footer>
   <section id="chat-screen" class="chat-screen" role="dialog" aria-modal="true" aria-labelledby="chat-title" hidden>
     <div class="chat-workspace">
       <div class="chat-heading">
@@ -168,20 +205,19 @@
         <div class="chat-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.9-.9L3 20l1-4.7a8.5 8.5 0 1 1 16.5-3.8Z"/><path d="M8 12h.01M12 12h.01M16 12h.01" stroke-width="2.4"/></svg></div>
       </div>
       <div class="chat-toolbar">
-        <label for="chat-target">Conversation</label>
+        <label for="chat-target" class="sr-only">Conversation</label>
         <select id="chat-target" aria-label="Select chat conversation"><option value="all">Everyone in room</option></select>
-        <small class="chat-privacy"><svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg> Encrypted · Room only</small>
+        <select id="chat-mode" aria-label="Workspace mode"><option value="chat">Chat</option><option value="normal">Normal</option><option value="clipboard">Clipboard</option></select><small class="chat-privacy"><svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg> Encrypted · Room only</small>
       </div>
       <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="Chat messages">
         <div class="chat-empty"><b>Start a conversation</b><p>Messages here are separate from your files and shared links.</p></div>
       </div>
-      <div class="chat-compose">
-        <div class="chat-compose-row">
+      <button id="external-chat-ready" class="secondary" type="button" hidden>Files ready from Windows · Review in Send</button><div class="chat-compose">
+        <div id="chat-file-draft" class="chat-file-draft" hidden><small id="chat-file-draft-targets"></small><small id="chat-file-draft-list"></small><div><button id="chat-file-draft-send" class="primary" type="button">Send attached files</button><button id="chat-file-draft-cancel" class="linkbtn" type="button">Remove</button></div></div><div class="chat-compose-row">
           <label class="sr-only" for="chat-input">Type a chat message</label>
-          <textarea id="chat-input" rows="2" maxlength="4000" placeholder="Write a message…" enterkeyhint="send"></textarea>
-          <button id="chat-send" class="primary chat-send" type="button" aria-label="Send chat message"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg><span>Send</span></button>
+          <button id="chat-attach" type="button" class="secondary chat-attach" aria-label="Attach files in chat" title="Attach files">+</button><input type="file" id="chat-files" multiple hidden><button id="chat-media-picker" class="secondary chat-attach" type="button" aria-label="Attach photos or videos in chat" title="Photos / videos"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 3-3 6 6"/></svg></button><input type="file" id="chat-media-files" accept="image/*,video/*" multiple hidden><textarea id="chat-input" rows="1" maxlength="4000" placeholder="Write a message…" enterkeyhint="send"></textarea>
+          <button id="chat-send" class="primary chat-send" type="button" aria-label="Send chat message"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg><span class="sr-only">Send</span></button>
         </div>
-        <small class="chat-key-hint">Enter to send · Shift + Enter for a new line</small>
       </div>
     </div>
   </section>

@@ -45,11 +45,12 @@ try:
   p.locator('#join').click()
   h.locator('#requests .request').filter(has_text='Phone').get_by_role('button',name='Approve',exact=True).click()
   p.locator('#room').wait_for();wait_ready(p);wait_ready(h)
-  # Both receiving browsers explicitly remember the verified sender once.
-  # A fresh proof must restore automatic file acceptance after reconnect.
+  # Host explicitly remembers the verified in-room sender. Guest already
+  # opted in, so its fresh verified host proof + encrypted grant remembers
+  # automatically. Both must re-prove identity after reconnect.
+  tab(h,'devices');h.get_by_role('button',name='Remember & auto-accept files').click()
   for page in (h,p):
-   tab(page,'devices');page.get_by_role('button',name='Remember & auto-accept files').click()
-   page.get_by_text('Remembered device · auto-accept on',exact=True).wait_for()
+   tab(page,'devices');page.get_by_text('Remembered device · auto-accept on',exact=True).wait_for()
   original=record(p);assert original and original['remember']
   assert p.evaluate('(k)=>localStorage.getItem(k)',KEY) is None
   assert original['token'] not in p.url and original['secret'] not in p.url

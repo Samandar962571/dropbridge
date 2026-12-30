@@ -30,7 +30,7 @@
   <main class="guide-content">
     <div class="intro">
       <h1>How to transfer files between a phone and PC</h1>
-      <p>DropBridge is an open-source browser app for sharing files, text and links. You can connect two devices, such as an Android phone and a Windows laptop, or create a temporary room with up to eight connected devices.</p>
+      <p>DropBridge is an open-source browser, Windows and native Android app for sharing files, text and links. You can connect two devices, such as an Android phone and a Windows laptop, or create a temporary room with up to eight connected devices.</p>
     </div>
     <nav class="guide-nav" aria-label="On this page">
       <a href="#transfer">Start a transfer</a>
@@ -43,7 +43,7 @@
       <h2>Send a file from a phone to a computer</h2>
       <ol>
         <li>Open <a href="/">DropBridge</a> on the receiving computer and create a room. Use a device name you recognize.</li>
-        <li>Scan the room's QR code with the other device or open the full invite link, then tap Join invitation. If you are using Windows offline LAN mode, join with the other Windows app and the host's displayed private IP; phone browsers require online mode and HTTPS. Alternatively, open DropBridge on that device, enter the four-character room code and the four-digit PIN, then compare the verification digits on both screens. Room codes and PINs expire; create a new one if needed.</li>
+        <li>Scan the room QR inside the native Android app for direct pairing, or scan it with a phone camera to open the online website and tap Join invitation. For Windows offline LAN, connect both native apps to the same private Wi-Fi, Ethernet or hotspot, scan the private-address QR in Android or enter the host's IP in the Windows app. Phone browsers require HTTPS online mode. Alternatively, open DropBridge on that device, enter the four-character room code and the four-digit PIN, then compare the verification digits on both screens. Room codes and PINs expire; create a new one if needed.</li>
         <li>Check the device and approve it in the host's room. Do not approve an unexpected device.</li>
         <li>Select the recipient, choose files, then tap <strong>Send selected files</strong>. The receiving device can accept and download the files. Keep both browser sessions open until the transfer completes.</li>
       </ol>
@@ -61,7 +61,7 @@
     </section>
     <section id="privacy">
       <h2>What information does DropBridge store?</h2>
-      <p>No account is required. Rooms are temporary and invite-only. File and message payloads are encrypted, and the server does not persist uploaded files or a cloud message history. The server processes connection metadata; the optional STUN service also sees network metadata. The browser remembers your theme preference.</p>
+      <p>No account is required. Rooms are temporary and invite-only. File and message payloads are encrypted, and the server does not persist uploaded files or a cloud message history. The server processes connection metadata; the optional STUN service also sees network metadata. The browser remembers your theme and device preferences. Native Windows and Android apps also persist their local device name.</p>
       <p>DropBridge is an early open-source project, not an independently audited security product. Trust the site operator and approve only devices you know. Never publish invitation links, codes or PINs publicly, and avoid sending passwords or other sensitive credentials.</p>
     </section>
     <section id="troubleshooting">
@@ -72,10 +72,14 @@
       <p>Keep both devices connected, try a different supported browser or network, and use Retry direct if shown. Some phone hotspots, routers and firewalls restrict device-to-device connections. Relay is a fallback, not a guaranteed fast path.</p>
       <h3>Phone disconnects when switching apps</h3>
       <p>Phone browsers may pause network connections when minimized. Return to the same DropBridge tab to automatically reconnect to your approved room while the host is connected. A detached slot lasts up to five minutes. Leaving the room, host removal, expiry, or host departure ends that reconnect permission. Interrupted files must be sent again.</p>
+      <h3>Reconnect to a remembered host using only its PIN</h3>
+      <p>When first approving a verified device, choose to remember it. Once both identities are verified, the host appears on the guest's home screen. On a new room, tap the saved host and enter its current Trusted device PIN. It is valid throughout that room unless the host rotates it; a device that is not already trusted cannot join with the PIN alone. Forget removes future trusted access.</p>
+      <h3>Native Android Nearby sharing without internet</h3>
+      <p>Download the APK after the official release is published from <a class="public-link" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>. Choose Nearby / Offline and either host on the current private network or create a local-only hotspot. Android asks for permission; the guest joins the protected Wi-Fi and scans the invitation. The host and guest can be Android or native Windows devices on the same reachable private network. Device-specific hotspot restrictions can require using existing Wi-Fi instead.</p>
       <h3>Automatic file acceptance for remembered devices</h3>
       <p>A receiver automatically accepts files from a freshly verified remembered sender while memory is available. To enable the reverse direction, explicitly remember the verified host in Devices. Revoke auto-accept to pause the permission for this room or Forget to remove it for future sessions. Large files may still need a save location. Unknown devices still need acceptance; files are never automatically opened or executed.</p>
       <h3>Pairing or clipboard access fails</h3>
-      <p>Use the HTTPS version of DropBridge, check that you have the current invitation, and verify the joining device. Clipboard access can require a browser permission or a user action; manual copy and paste remains available.</p>
+      <p>Use the HTTPS version for browser guests, check the current invitation, and verify the joining device. Clipboard access may require browser permission or a user action. Android permits foreground clipboard sharing; use the Android Share menu or Paste / Send as clipboard from other apps. Silent background clipboard reading is restricted by Android. Clipboard sharing is separate from trust and auto-accept.</p>
       <h3>I am running the app locally</h3>
       <p>Read the self-hosting instructions in the <a href="https://github.com/Samandar962571/dropbridge">DropBridge GitHub repository</a>. A raw LAN HTTP address may not meet your browser's secure-context requirements; localhost works for local development.</p>
     </section>

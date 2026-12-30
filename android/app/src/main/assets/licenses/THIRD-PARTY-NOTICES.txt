@@ -1,0 +1,31 @@
+DropBridge Android - open source notices
+
+DropBridge project
+MIT License. See the repository LICENSE.
+
+Native WebRTC Android SDK 150.7871.10
+https://github.com/webrtc-sdk/android
+The published AAR declares BSD 3-Clause; SDK wrapper repository uses MIT (WebRTC-SDK-LICENSE.txt).
+WebRTC project: https://webrtc.googlesource.com/src/
+See WebRTC-LICENSE.txt and WebRTC-PATENTS.txt.
+
+AndroidX AppCompat, Activity, Core and Android support libraries
+https://developer.android.com/jetpack/androidx
+Apache License 2.0; see Apache-2.0.txt.
+
+OkHttp 4.12.0 and Okio (Square)
+https://github.com/square/okhttp
+https://github.com/square/okio
+Apache License 2.0; see Apache-2.0.txt.
+
+ZXing Core 3.5.3 and ZXing Android Embedded 4.3.0
+https://github.com/zxing/zxing
+https://github.com/journeyapps/zxing-android-embedded
+Apache License 2.0; see Apache-2.0.txt.
+
+Poppins fonts
+Indian Type Foundry, SIL Open Font License 1.1.
+See fonts/OFL-Poppins.txt.
+
+Original notification pop and DropBridge icon are bundled with the project.
+No ad SDK, analytics SDK, hosted font or external WebView is necessary.

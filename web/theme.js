@@ -1,4 +1,5 @@
-/* Theme is a non-sensitive preference, saved only in this browser. */
+/* Theme is a non-sensitive appearance preference. Native Windows uses its
+   existing authenticated preferences API; browsers keep their local theme. */
 (function () {
   "use strict";
   var key = "dropbridge-theme";
@@ -6,16 +7,20 @@
   var nativeToken = document.querySelector('meta[name="dropbridge-native-token"]')?.content;
   var nativeTheme = document.querySelector('meta[name="dropbridge-native-theme"]')?.content;
   var pending = Promise.resolve();
+  var themes = ["light", "dark", "indigo", "mint", "sunset", "mono"];
+  var backgrounds = {light:"#fff7d6",dark:"#191622",indigo:"#e8eaff",mint:"#e6faf0",sunset:"#ffe9dc",mono:"#f4f4f4"};
+  function validTheme(value) { return themes.indexOf(value) !== -1; }
   if(nativeToken) root.dataset.native = "true";
   function readTheme() {
-    if(nativeTheme === "dark" || nativeTheme === "light") return nativeTheme;
+    if(nativeToken) return validTheme(nativeTheme) ? nativeTheme : "light";
 
-    try { return localStorage.getItem(key) === "dark" ? "dark" : "light"; }
+    try { var saved=localStorage.getItem(key); return validTheme(saved) ? saved : "light"; }
     catch (_) { return "light"; }
   }
   function setTheme(theme, persist) {
+    theme = validTheme(theme) ? theme : "light";
     var dark = theme === "dark";
-    root.dataset.theme = dark ? "dark" : "light";
+    root.dataset.theme = theme;
     if (persist) {
       try { localStorage.setItem(key, root.dataset.theme); } catch (_) {}
       if(nativeTheme && nativeToken){
@@ -28,22 +33,26 @@
       }
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = dark ? "#0f1322" : "#eceff7";
+    if (meta) meta.content = backgrounds[theme];
     var picker=document.getElementById("native-theme-select");
     if(picker)picker.value=root.dataset.theme;
+    var themePicker=document.getElementById("theme-picker");
+    if(themePicker)themePicker.value=theme;
     var button = document.getElementById("theme-toggle");
     if (!button) return;
-    var next = dark ? "light" : "dark";
+    var next = dark ? "Toss" : "dark";
     button.setAttribute("aria-pressed", String(dark));
     button.setAttribute("aria-label", "Switch to " + next + " theme");
     button.title = "Switch to " + next + " theme";
-    document.getElementById("theme-label").textContent = dark ? "Light" : "Dark";
+    document.getElementById("theme-label").textContent = dark ? "Toss" : "Dark";
   }
   setTheme(readTheme(), false);
   document.addEventListener("DOMContentLoaded", function () {
     setTheme(root.dataset.theme, false);
     var picker=document.getElementById("native-theme-select");
     if(picker){picker.addEventListener("change",function(){setTheme(picker.value,true)});}
+    var themePicker=document.getElementById("theme-picker");
+    if(themePicker)themePicker.addEventListener("change",function(){setTheme(themePicker.value,true)});
     document.getElementById("theme-toggle").addEventListener("click", function () {
       setTheme(root.dataset.theme === "dark" ? "light" : "dark", true);
     });

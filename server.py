@@ -1,5 +1,9 @@
 """DropBridge signaling and bounded, ciphertext-only relay. No uploaded files."""
-import asyncio, hashlib, hmac, json, os, re, secrets, time
+import asyncio, base64, hashlib, hmac, json, os, re, secrets, time
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from cryptography.exceptions import InvalidSignature
 from collections import deque
 from pathlib import Path
 from aiohttp import web, WSMsgType
@@ -55,6 +59,7 @@ class BytePacer:
             await asyncio.sleep(delay)
 
 RELAY_PACER = web.AppKey("relay_pacer", BytePacer)
+LAN_BROKER = web.AppKey("lan_broker", object)
 SHORT_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 SHORT_LENGTH = 4
 SHORT_TTL = 120
@@ -66,6 +71,12 @@ SHORT_IP_ATTEMPTS = 12
 SHORT_CODE_ATTEMPTS = 12
 SHORT_CODES = {}
 SHORT_ATTEMPTS = deque()
+TRUSTED_ROUTES = {}
+TRUSTED_ATTEMPTS = deque()
+TRUSTED_ROUTE_LIMIT = 100
+TRUSTED_HANDLE_RE = re.compile(r"^[a-f0-9]{64}$")
+TRUSTED_AUTH_ERROR = "Remembered host unavailable or PIN incorrect. Check the current PIN or ask for a new invitation."
+
 ROOMS = {}
 SOCKETS = set()
 
@@ -169,6 +180,74 @@ def resolve_short_code(code, pin, now):
         return None
     return room
 
+def canonical_b64(value,pattern,length):
+    if not isinstance(value,str) or not pattern.fullmatch(value): raise ValueError("invalid encoding")
+    raw=base64.urlsafe_b64decode(value+"="*((4-len(value)%4)%4))
+    if len(raw)!=length or base64.urlsafe_b64encode(raw).decode().rstrip("=")!=value: raise ValueError("invalid encoding")
+    return raw
+
+def verified_point(pub):
+    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(),canonical_b64(pub,RAW_P256_RE,65))
+
+def verify_trusted_challenge(pub,challenge,signature):
+    try:
+        sig=canonical_b64(signature,re.compile(r"^[A-Za-z0-9_-]{86}$"),64)
+        text=("DropBridge/device/v1|"+challenge["room"]+"|"+challenge["guest"]+"|"+challenge["host"]+"|"+challenge["nonce"]+"|short|"+challenge["pair"]).encode()
+        verified_point(pub).verify(encode_dss_signature(int.from_bytes(sig[:32],"big"),int.from_bytes(sig[32:],"big")),text,ec.ECDSA(hashes.SHA256()))
+        return True
+    except (ValueError,InvalidSignature,TypeError):return False
+
+def trusted_attempt(remote,handle,now):
+    while TRUSTED_ATTEMPTS and TRUSTED_ATTEMPTS[0][0]<now-60:TRUSTED_ATTEMPTS.popleft()
+    if len(TRUSTED_ATTEMPTS)>=120 or sum(ip==remote for _,ip,_ in TRUSTED_ATTEMPTS)>=12 or sum(h==handle for _,_,h in TRUSTED_ATTEMPTS)>=8:return False
+    TRUSTED_ATTEMPTS.append((now,remote,handle));return True
+
+def drop_trusted_routes(room):
+    for handle in room.pop("trusted_handles",set()):
+        if TRUSTED_ROUTES.get(handle,{}).get("room")==room["id"]:TRUSTED_ROUTES.pop(handle,None)
+
+def register_trusted_routes(room,payload):
+    if not isinstance(payload,dict) or set(payload)!={"pairs"} or not isinstance(payload["pairs"],list) or len(payload["pairs"])>TRUSTED_ROUTE_LIMIT:return
+    records={}
+    for item in payload["pairs"]:
+        if not isinstance(item,dict) or set(item)!={"handle","guestPub"}:return
+        handle,pub=item["handle"],item["guestPub"]
+        if not isinstance(handle,str) or not TRUSTED_HANDLE_RE.fullmatch(handle) or handle in records:return
+        if guest_public_key(pub) is None:return
+        occupied=TRUSTED_ROUTES.get(handle)
+        if occupied and occupied["room"]!=room["id"]:continue
+        records[handle]={"room":room["id"],"guest_pub":pub}
+    drop_trusted_routes(room)
+    room["trusted_handles"]=set(records)
+    TRUSTED_ROUTES.update(records)
+
+async def trusted_preflight(ws,data,remote):
+    # Rate-limit before ECDSA or lookup. Every syntactically valid attempt
+    # gets an indistinguishable challenge irrespective of room/PIN presence.
+    handle,pin,guest_pub=data.get("handle"),data.get("pin"),data.get("pub")
+    if not isinstance(handle,str) or not TRUSTED_HANDLE_RE.fullmatch(handle) or not isinstance(pin,str) or not SHORT_PIN_RE.fullmatch(pin) or not trusted_attempt(remote,handle,time.monotonic()):
+        await send(ws,{"t":"error","message":TRUSTED_AUTH_ERROR});return None
+    try:verified_point(guest_pub)
+    except ValueError:
+        await send(ws,{"t":"error","message":TRUSTED_AUTH_ERROR});return None
+    challenge={"room":handle,"guest":secrets.token_hex(12),"host":secrets.token_hex(12),"nonce":secrets.token_urlsafe(16),"pair":guest_pub}
+    await send(ws,{"t":"trusted-challenge","challenge":challenge})
+    reply=await asyncio.wait_for(ws.receive(),timeout=12)
+    try:auth=json.loads(reply.data) if reply.type==WSMsgType.TEXT else None
+    except ValueError:auth=None
+    if not isinstance(auth,dict) or set(auth)!={"t","signature"} or auth["t"]!="trusted-auth":
+        await send(ws,{"t":"error","message":TRUSTED_AUTH_ERROR});return None
+    record=TRUSTED_ROUTES.get(handle)
+    room=ROOMS.get(record["room"]) if record else None
+    # Perform the stable guest signature check even for an unknown handle.
+    # No host room or status leaves this function until identity AND PIN pass.
+    verified=verify_trusted_challenge(record["guest_pub"] if record else guest_pub,challenge,auth["signature"])
+    current_pin=room.get("trusted_pin") if room else None
+    valid=bool(verified and room and current_pin and hmac.compare_digest(current_pin,pin))
+    if not valid:
+        await send(ws,{"t":"error","message":TRUSTED_AUTH_ERROR});return None
+    return room,handle,record["guest_pub"],guest_pub
+
 async def remove(room, member, suspend=False):
     # A replaced connection's cleanup must not change the replacement.
     if room["members"].get(member["id"]) is not member: return
@@ -178,6 +257,7 @@ async def remove(room, member, suspend=False):
                                          "device_pub":member.get("device_pub"),"expires":time.monotonic()+RESUME_TTL}
     if member["id"] == room["host"]:
         drop_short_code(room)
+        drop_trusted_routes(room)
         ROOMS.pop(room["id"], None)
         others = list(room["members"].values())
         room["members"].clear()
@@ -226,6 +306,9 @@ async def context(app):
 async def websocket(request):
     # Browser-only same origin. HTTPS reverse proxy may rewrite scheme.
     origin=request.headers.get("Origin","")
+    broker = request.app.get(LAN_BROKER)
+    if broker is not None and not broker.allowed(request.remote):
+        return web.Response(status=403,text="Private LAN subnet required")
     if origin not in {"http://"+request.host,"https://"+request.host}:
         return web.Response(status=403,text="Origin not allowed")
     if len(SOCKETS)>=MAX_SOCKETS: return web.Response(status=503,text="Server busy")
@@ -245,10 +328,27 @@ async def websocket(request):
         kind=data.get("t"); rid=data.get("room")
         if data.get("v") != 4:
             await send(ws,{"t":"error","message":"New DropBridge version available. Refresh this page."});return ws
-        short = kind=="join-short"
+        trusted=kind=="join-trusted"
+        nearby=kind=="join-nearby"
+        short = kind=="join-short" or trusted or nearby
         guest_pub=None
         quick_room=None
-        if short:
+        trusted_handle=trusted_device_pub=None
+        if trusted:
+            result=await trusted_preflight(ws,data,request.remote or "unknown")
+            if result is None:return ws
+            quick_room,trusted_handle,trusted_device_pub,guest_pub=result
+            rid=quick_room["id"]
+        elif nearby:
+            guest_pub=guest_public_key(data.get("pub"))
+            if guest_pub is not None:
+                try: verified_point(guest_pub)
+                except (ValueError,TypeError): guest_pub=None
+            quick_room=broker.consume(data.get("ticket"),request.remote) if broker is not None and guest_pub is not None else None
+            if quick_room is None:
+                await send(ws,{"t":"error","message":"Nearby invitation unavailable or expired. Scan again."});return ws
+            rid=quick_room["id"]
+        elif short:
             now=time.monotonic()
             if not short_attempt(request.remote or "unknown",data.get("code"),now):
                 await send(ws,{"t":"error","message":"Too many quick joins. Wait a minute or use an invite link."});return ws
@@ -293,7 +393,7 @@ async def websocket(request):
             await send(ws,welcome)
             await roster(room)
         elif kind=="create":
-            if rid in ROOMS or len(ROOMS)>=MAX_ROOMS:
+            if (broker is not None and (request.remote!=broker.address or ROOMS)) or rid in ROOMS or len(ROOMS)>=MAX_ROOMS:
                 await send(ws,{"t":"error","message":"Unable to create room. Try again."});return ws
             room={"id":rid,"host":pid,"created":time.monotonic(),"members":{pid:member},"away":{}}
             ROOMS[rid]=room
@@ -307,13 +407,14 @@ async def websocket(request):
             member["short"]=short
             member["resume_ok"]=data.get("resume") is True
             if short:member["short_pub"]=guest_pub
-            member["device_pub"]=guest_public_key(data.get("devicePub"))
+            member["device_pub"]=trusted_device_pub if trusted else guest_public_key(data.get("devicePub"))
             room["members"][pid]=member
             if short:
-                # Consume after admission, not after an incorrect lookup.
-                drop_short_code(room)
-                await send(ws,{"t":"pending","id":pid,"room":rid,"hostId":room["host"],"short":True})
-                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],"short":True,"pub":guest_pub,**({"devicePub":member["device_pub"]} if member["device_pub"] else {})})
+                # Only first-time short-code invitations are single-use. The
+                # dedicated trusted PIN is valid throughout this host room.
+                if not trusted and not nearby: drop_short_code(room)
+                await send(ws,{"t":"pending","id":pid,"room":rid,"hostId":room["host"],"short":True,**({"trusted":True} if trusted else {}),**({"nearby":True} if nearby else {})})
+                await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],"short":True,"pub":guest_pub,**({"devicePub":member["device_pub"]} if member["device_pub"] else {}),**({"trusted":True,"handle":trusted_handle} if trusted else {}),**({"nearby":True} if nearby else {})})
             else:
                 await send(ws,{"t":"pending","id":pid})
                 await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],**({"devicePub":member["device_pub"]} if member["device_pub"] else {})})
@@ -370,6 +471,16 @@ async def websocket(request):
                     await send(dest["ws"],{"t":t,"from":pid,"payload":payload})
                 continue
             if not member["approved"]: continue
+            if t=="trusted-register" and pid==room["host"]:
+                register_trusted_routes(room,d.get("payload"))
+                if "trusted_pin" not in room:room["trusted_pin"]=f"{secrets.randbelow(10000):04d}"
+                await send(ws,{"t":"trusted-pin","pin":room["trusted_pin"]})
+                continue
+            if t=="trusted-pin-rotate" and pid==room["host"]:
+                old=room.get("trusted_pin")
+                # Offset rather than a loop so rotation is guaranteed to change.
+                room["trusted_pin"]=f"{(int(old)+1+secrets.randbelow(9999))%10000:04d}" if old else f"{secrets.randbelow(10000):04d}"
+                await send(ws,{"t":"trusted-pin","pin":room["trusted_pin"]});continue
             if t=="short-create" and pid==room["host"]:
                 existing=room.get("short_code")
                 if existing in SHORT_CODES and now-member.get("short_created_at",-1000)<1:
@@ -434,10 +545,11 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":"2.1.0","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":"2.2.3","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT,"lanMode":os.getenv("DROPBRIDGE_LAN_MODE")=="1"})
-def make_app():
+def make_app(*,nearby_broker=None):
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)
+    if nearby_broker is not None:app[LAN_BROKER]=nearby_broker
     app[RELAY_PACER] = BytePacer(RELAY_GLOBAL_BYTES_PER_MINUTE, RELAY_GLOBAL_BURST)
     app.cleanup_ctx.append(context)
     app.router.add_get("/",index);app.router.add_get("/health",health)

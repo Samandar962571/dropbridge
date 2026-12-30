@@ -23,18 +23,23 @@ def main():
   with sync_playwright() as pw:
    b=pw.chromium.launch(executable_path=os.environ.get('DROPBRIDGE_CHROMIUM') or None,headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'])
    h=make_page(b,1280,900);h.locator('#device').fill('Laptop');h.locator('#create').click();h.locator('#room').wait_for();h.locator('#qr img').wait_for()
+   h.locator('#qr-toggle').click();assert not visible(h,'qr') and h.locator('#qr-toggle').get_attribute('aria-expanded')=='false'
+   h.locator('#qr-toggle').click();assert visible(h,'qr') and h.locator('#qr-toggle').get_attribute('aria-expanded')=='true'
    assert not visible(h,'room-nav')
    assert box(h,'transfers-panel')['x'] > box(h,'send-panel')['x'] > box(h,'devices-panel')['x']
    assert no_x_overflow(h)
    h.locator('#copy-invite').click();link=h.evaluate('navigator.clipboard.readText()')
    p=make_page(b,390,844,True);p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill('Phone');p.locator('#join').click()
-   h.locator('#requests .request').get_by_role('button',name='Approve').click()
+   h.locator('#requests .request').get_by_role('button',name='Approve',exact=True).click()
    p.locator('#room').wait_for()
    p.locator('#tab-devices').click();p.get_by_text('Encrypted relay ready').wait_for()
    assert visible(p,'room-nav') and visible(p,'devices-panel') and not visible(p,'send-panel') and not visible(p,'transfers-panel')
    p.locator('#tab-send').click()
    assert visible(p,'send-panel') and not visible(p,'devices-panel')
    assert no_x_overflow(p)
+   p.locator('#workspace-mode').select_option('clipboard')
+   assert visible(p,'send-text') and not visible(p,'dropzone') and not visible(p,'send-files')
+   p.locator('#workspace-mode').select_option('normal');assert visible(p,'dropzone')
    h.locator('#text').fill('Demo link: hello from Laptop');h.locator('#send-text').click()
    p.locator('#transfers-panel').wait_for()
    p.locator('#inbox-jump').click()

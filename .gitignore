@@ -10,3 +10,12 @@ __pycache__/
 build/
 dist/
 *.spec
+
+# Android signing must remain outside the source repository.
+*.p12
+*.jks
+*.keystore
+signing-password.txt
+*Signing-PRIVATE*
+*signing-private*
+android-output/

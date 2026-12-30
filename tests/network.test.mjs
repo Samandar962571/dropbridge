@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {classifyPeer, roomMode} from '../web/network.js';
+import {eligibleAutoTargets} from '../web/transfer.js';
 
 const dc = {readyState: 'open'};
 const pc = (...stats) => ({iceConnectionState: 'connected', connectionState: 'connected', getStats: async () => new Map(stats.map(s => [s.id, s]))});
@@ -66,4 +67,17 @@ test('room header advertises only confirmed and consistent routes', () => {
   assert.equal(roomMode(['direct','relay']),'Mixed mode');
   assert.equal(roomMode(['local','unknown']),'Private room');
   assert.equal(roomMode(new Map([['device1',{kind:'local'}]])),'Local mode');
+});
+
+
+test('auto-send never widens explicit authenticated peer selection', () => {
+ const a={id:'a',key:{}},b={id:'b',key:{}},pending={id:'c'};
+ const peers=new Map([[a.id,a],[b.id,b],[pending.id,pending]]);
+ assert.deepEqual(eligibleAutoTargets([a],new Set(['a']),peers),[a]);
+ assert.deepEqual(eligibleAutoTargets([a,b],new Set(['a']),peers,true),[]);
+ assert.deepEqual(eligibleAutoTargets([pending],new Set(['c']),peers),[]);
+ assert.deepEqual(eligibleAutoTargets([{...a}],new Set(['a']),peers),[]);
+ assert.deepEqual(eligibleAutoTargets([b],new Set(),peers,true),[]);
+ assert.deepEqual(eligibleAutoTargets([a],new Set(),new Map([['a',a],['c',pending]]),true),[a]);
+ assert.deepEqual(eligibleAutoTargets([a],new Set(),new Map([['a',a]])),[]);
 });

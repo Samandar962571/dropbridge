@@ -20,7 +20,9 @@ jobs:
       - run: pip install -r requirements.txt playwright cryptography
       - run: python tests/test_server.py
       - run: python tests/test_desktop.py
-      - run: node --test tests/crypto.test.mjs tests/network.test.mjs
+      - run: python tests/test_nearby.py
+      - run: python tests/test_external_share.py
+      - run: npm test
       - run: playwright install --with-deps chromium
       - run: python tests/test_browser.py
         env:
@@ -34,4 +36,16 @@ jobs:
       - run: python tests/test_layout.py
         if: matrix.mode == 'relay'
       - run: python tests/test_reconnect_browser.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_remembered_pin_browser.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_media_browser.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_media_browser.py
+        if: matrix.mode == 'relay'
+        env:
+          DROPBRIDGE_BULK_NATIVE: '1'
+      - run: python tests/test_native_themes_browser.py
+        if: matrix.mode == 'relay'
+      - run: python tests/test_desktop_share_review_browser.py
         if: matrix.mode == 'relay'

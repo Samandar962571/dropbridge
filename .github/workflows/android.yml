@@ -1,0 +1,162 @@
+name: DropBridge Android
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_assets:
+        description: Build the tested APK for publication
+        type: boolean
+        default: false
+    secrets:
+      DROPBRIDGE_ANDROID_KEYSTORE_B64:
+        required: false
+      DROPBRIDGE_ANDROID_STORE_PASSWORD:
+        required: false
+      DROPBRIDGE_ANDROID_KEY_ALIAS:
+        required: false
+      DROPBRIDGE_ANDROID_KEY_PASSWORD:
+        required: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK components
+        shell: bash
+        run: sdkmanager --install 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools'
+      - name: Build Android debug APK and run JVM unit tests
+        working-directory: android
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Prepare optional private release signing
+        id: signing
+        if: inputs.release_assets
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.DROPBRIDGE_ANDROID_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.DROPBRIDGE_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_B64$STORE_PASSWORD$KEY_ALIAS$KEY_PASSWORD" ]]; then
+            echo 'No project signing secrets found: building a debug-signed preview only.'
+            echo 'mode=debug' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$KEYSTORE_B64" || -z "$STORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo 'Partial Android signing configuration. Set all four secrets, or remove all four to create a prerelease preview.'
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/dropbridge-android-signing.p12"
+          test -s "$RUNNER_TEMP/dropbridge-android-signing.p12"
+          echo 'mode=release' >> "$GITHUB_OUTPUT"
+      - name: Build release-signed APK
+        if: steps.signing.outputs.mode == 'release'
+        working-directory: android
+        env:
+          DROPBRIDGE_ANDROID_KEYSTORE: ${{ runner.temp }}/dropbridge-android-signing.p12
+          DROPBRIDGE_ANDROID_STORE_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_STORE_PASSWORD }}
+          DROPBRIDGE_ANDROID_KEY_ALIAS: ${{ secrets.DROPBRIDGE_ANDROID_KEY_ALIAS }}
+          DROPBRIDGE_ANDROID_KEY_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_KEY_PASSWORD }}
+        run: bash gradlew --no-daemon :app:assembleRelease
+      - name: Delete temporary signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/dropbridge-android-signing.p12"
+      - name: Select, validate and checksum APK
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode || 'debug' }}
+        run: |
+          set -euo pipefail
+          mkdir -p android-output
+          if [[ "$SIGNING_MODE" == release ]]; then
+            apk=android-output/DropBridge-Android.apk
+            cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          else
+            apk=android-output/DropBridge-Android-preview.apk
+            cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+          fi
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > android-signature.txt
+          cat android-signature.txt
+          if [[ "$SIGNING_MODE" == release ]] && grep -F 'CN=Android Debug' android-signature.txt; then
+            echo 'Refusing to label a debug certificate as durable release signing.'
+            exit 1
+          fi
+          if [[ "$SIGNING_MODE" == release ]]; then
+            grep -F 'certificate SHA-256 digest: e703e34ac1583ab6cb9c4b369f06397f4c224ddf0af616473fc50883a9e56d59' android-signature.txt
+          fi
+          "$tools/aapt" dump badging "$apk" > android-badging.txt
+          cat android-badging.txt
+          version="$(python -c 'import json; print(json.load(open("package.json"))["version"])')"
+          grep -F "package: name='io.dropbridge.app'" android-badging.txt | grep -F "versionName='$version'"
+          grep -F "launchable-activity: name='io.dropbridge.app.MainActivity'" android-badging.txt
+          cd android-output
+          sha256sum ./*.apk > ANDROID-SHA256SUMS.txt
+      - name: Emulator smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hosted Linux runners provide KVM. Fail rather than silently skipping.
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd -n dropbridge_ci -k 'system-images;android-35;google_apis;x86_64' --force
+          emulator -avd dropbridge_ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/dropbridge-emulator.log" 2>&1 &
+          emu_pid=$!
+          cleanup() {
+            adb logcat -d -t 300 2>/dev/null || true
+            adb emu kill || true
+            kill "$emu_pid" 2>/dev/null || true
+            tail -n 100 "$RUNNER_TEMP/dropbridge-emulator.log" || true
+          }
+          trap cleanup EXIT
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 5; done'
+          adb shell input keyevent 82
+          # Integration tests exercise the actual Android runtime and debug APK.
+          # Never install that debug signer over the release-signed APK.
+          (cd android && bash gradlew --no-daemon :app:connectedDebugAndroidTest)
+          adb uninstall io.dropbridge.app.test || true
+          adb uninstall io.dropbridge.app || true
+          adb install -r android-output/*.apk
+          adb logcat -c
+          adb shell am start -W -n io.dropbridge.app/.MainActivity | tee "$RUNNER_TEMP/dropbridge-launch.log"
+          grep -F 'Status: ok' "$RUNNER_TEMP/dropbridge-launch.log"
+          sleep 5
+          adb shell pidof io.dropbridge.app
+          adb logcat -d -s AndroidRuntime:E > "$RUNNER_TEMP/dropbridge-runtime.log"
+          cat "$RUNNER_TEMP/dropbridge-runtime.log"
+          if grep -F 'Process: io.dropbridge.app' "$RUNNER_TEMP/dropbridge-runtime.log"; then
+            echo 'DropBridge crashed after launch.'
+            exit 1
+          fi
+          adb shell dumpsys activity activities | grep -F 'io.dropbridge.app/.MainActivity'
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: DropBridge-Android-Test-Reports
+          path: |
+            android/app/build/reports/tests/
+            android/app/build/reports/androidTests/
+            android/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DropBridge-Android-APK
+          path: android-output/
+          if-no-files-found: error
+          retention-days: 14

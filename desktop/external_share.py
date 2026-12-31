@@ -72,6 +72,42 @@ def safe_zip_component(name):
     return name
 
 
+def local_dos_path(value):
+    """Normalize a Windows local DOS path, never accept UNC/device paths."""
+    import ntpath
+    value = os.fspath(value)
+    if value.startswith('\\\\?\\'):
+        value = value[4:]
+    if not re.match(r'^[A-Za-z]:[\\/]', value):
+        raise ValueError('Handle path format invalid')
+    return ntpath.normcase(ntpath.normpath(value))
+
+
+def verified_windows_handle_path(fd, path, expected):
+    # Compare the opened handle to the resolved local DOS path, rather than
+    # comparing a normalized handle path to the original spelling. Windows
+    # may expand short names or drive aliases in the handle's final name.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    get_name = kernel.GetFinalPathNameByHandleW
+    get_name.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    get_name.restype = wintypes.DWORD
+    buf = ctypes.create_unicode_buffer(32768)
+    size = get_name(msvcrt.get_osfhandle(fd), buf, len(buf), 0)
+    if not size:
+        raise OSError(ctypes.get_last_error(), 'Cannot resolve file handle')
+    if size >= len(buf):
+        raise ValueError('Handle path format invalid')
+    resolved = os.path.realpath(os.fspath(path), strict=True)
+    if local_dos_path(buf.value) != local_dos_path(resolved):
+        raise ValueError('Handle path mismatch')
+    after = path.lstat()
+    if not ordinary_file(after) or file_signature(after) != file_signature(expected):
+        raise ValueError('File changed')
+
+
 def open_verified_file(path, expected, parent_fd=None, *, strict_path=False):
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     fd = os.open(path.name if parent_fd is not None else path, flags, **({'dir_fd':parent_fd} if parent_fd is not None else {}))
@@ -80,17 +116,7 @@ def open_verified_file(path, expected, parent_fd=None, *, strict_path=False):
         if not ordinary_file(current) or file_signature(current) != file_signature(expected):
             raise ValueError('File changed')
         if os.name == 'nt' and strict_path:
-            # Verify the resolved handle itself, not just the spelling of
-            # the path. Reject junction/UNC/device redirection before reading.
-            import ctypes
-            import msvcrt
-            buf = ctypes.create_unicode_buffer(32768)
-            n = ctypes.windll.kernel32.GetFinalPathNameByHandleW(
-                ctypes.c_void_p(msvcrt.get_osfhandle(fd)), buf, len(buf), 0)
-            actual = buf.value
-            if (not n or n >= len(buf) or not actual.startswith('\\\\?\\') or
-                    os.path.normcase(actual[4:]) != os.path.normcase(os.path.abspath(path))):
-                raise ValueError('File redirected')
+            verified_windows_handle_path(fd, path, expected)
         return os.fdopen(fd, 'rb')
     except BaseException:
         os.close(fd)
@@ -229,6 +255,7 @@ def archive_folder(path, expected, limit):
 
 _SAFE_REJECTION_REASONS = frozenset({
     'Unsafe archive name', 'File changed', 'File redirected', 'Folder changed',
+    'Handle path format invalid', 'Handle path mismatch',
     'Folder exceeds archive limits', 'Folder exceeds archive limit', 'Folder too deep',
     'Folder contains unsupported entries', 'Invalid folder', 'Folder redirected',
 })

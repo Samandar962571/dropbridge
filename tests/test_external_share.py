@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp import ClientSession
-from desktop.external_share import PendingShares, MAX_RANGE, valid_local_path, entry_lstat, file_signature, safe_rejection_reason
+from desktop.external_share import PendingShares, MAX_RANGE, valid_local_path, entry_lstat, file_signature, safe_rejection_reason, local_dos_path
 from desktop.clipboard import Clipboard
 from desktop.proxy import create_app, bind
 
@@ -22,6 +22,14 @@ class NoClipboard:
 
 
 class PendingShareTests(unittest.TestCase):
+    def test_windows_local_path_normalization_rejects_unc_and_device_paths(self):
+        self.assertEqual(local_dos_path(r'\\?\C:\Users\Name\File.txt'),
+                         local_dos_path(r'c:\users\name\file.txt'))
+        for value in (r'\\?\UNC\server\share\file', r'\\server\share\file',
+                      r'\\.\PhysicalDrive0', r'C:relative'):
+            with self.assertRaises(ValueError):
+                local_dos_path(value)
+
     def test_diagnostics_never_expose_paths(self):
         self.assertEqual(safe_rejection_reason(ValueError('File redirected')), 'File redirected')
         self.assertNotIn('private', safe_rejection_reason(ValueError('private path')))

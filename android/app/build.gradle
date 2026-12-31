@@ -66,6 +66,20 @@ android {
         }
     }
 
+    // Let the Android Gradle plugin create, boot and tear down the CI AVD.
+    // Avoids relying on shell-specific avdmanager/emulator home directories.
+    testOptions {
+        managedDevices {
+            localDevices {
+                pixel2api35 {
+                    device = 'Pixel 2'
+                    apiLevel = 35
+                    systemImageSource = 'google'
+                }
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

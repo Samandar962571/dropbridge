@@ -63,6 +63,9 @@ public class BackgroundSessionTest {
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->holder.set(RoomSession.get(a)));
             RoomSession session=holder.get();
+            // Managed emulators may finish booting before Wi-Fi gets its address.
+            // Wait for the real private interface; fail rather than skip if absent.
+            await("private Wi-Fi/LAN address",()->!main(()->session.nearby.availableAddresses()).isEmpty());
             List<String> addresses=main(()->session.nearby.availableAddresses());
             assertFalse("Emulator requires active private Wi-Fi/LAN",addresses.isEmpty());
             server=new LocalRoomServer(addresses.get(0),true);

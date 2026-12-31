@@ -23,7 +23,7 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -107,44 +107,59 @@ jobs:
           cd android-output
           sha256sum ./*.apk > ANDROID-SHA256SUMS.txt
       - name: Emulator smoke test
+        timeout-minutes: 35
         shell: bash
         run: |
           set -euo pipefail
-          # Hosted Linux runners provide KVM. Fail rather than silently skipping.
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
-          echo no | avdmanager create avd -n dropbridge_ci -k 'system-images;android-35;google_apis;x86_64' --force
-          emulator -avd dropbridge_ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/dropbridge-emulator.log" 2>&1 &
-          emu_pid=$!
+          emu_log="$RUNNER_TEMP/dropbridge-emulator.log"
+          emu_pid=""
+          bounded() { timeout --kill-after=5s "$@"; }
           cleanup() {
-            adb logcat -d -t 300 2>/dev/null || true
-            adb emu kill || true
-            kill "$emu_pid" 2>/dev/null || true
-            tail -n 100 "$RUNNER_TEMP/dropbridge-emulator.log" || true
+            local result=$?
+            trap - EXIT
+            if [[ "$result" -ne 0 ]]; then
+              bounded 10s adb logcat -d -t 300 2>/dev/null || true
+              echo '--- Emulator log ---'
+              tail -n 100 "$emu_log" 2>/dev/null || true
+            fi
+            bounded 10s adb emu kill 2>/dev/null || true
+            if [[ -n "$emu_pid" ]]; then
+              kill "$emu_pid" 2>/dev/null || true
+              sleep 2
+              kill -KILL "$emu_pid" 2>/dev/null || true
+            fi
+            exit "$result"
           }
           trap cleanup EXIT
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 5; done'
-          adb shell input keyevent 82
-          # Integration tests exercise the actual Android runtime and debug APK.
-          # Never install that debug signer over the release-signed APK.
-          (cd android && bash gradlew --no-daemon :app:connectedDebugAndroidTest)
-          adb uninstall io.dropbridge.app.test || true
-          adb uninstall io.dropbridge.app || true
-          adb install -r android-output/*.apk
-          adb logcat -c
-          adb shell am start -W -n io.dropbridge.app/.MainActivity | tee "$RUNNER_TEMP/dropbridge-launch.log"
+          echo 'Installing emulator and system image'
+          bounded 720s sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
+          echo 'Creating AVD'
+          printf 'no\n' | bounded 120s avdmanager create avd -n dropbridge_ci -k 'system-images;android-35;google_apis;x86_64' --force
+          echo 'Starting emulator'
+          emulator -avd dropbridge_ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$emu_log" 2>&1 &
+          emu_pid=$!
+          bounded 180s adb wait-for-device
+          bounded 180s bash -c 'until [[ "$(timeout 10s adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 5; done'
+          bounded 20s adb shell input keyevent 82
+          echo 'Running Android instrumentation tests'
+          (cd android && bounded 720s bash gradlew --no-daemon :app:connectedDebugAndroidTest)
+          bounded 20s adb uninstall io.dropbridge.app.test || true
+          bounded 20s adb uninstall io.dropbridge.app || true
+          bounded 90s adb install -r android-output/*.apk
+          bounded 20s adb logcat -c
+          bounded 60s adb shell am start -W -n io.dropbridge.app/.MainActivity | tee "$RUNNER_TEMP/dropbridge-launch.log"
           grep -F 'Status: ok' "$RUNNER_TEMP/dropbridge-launch.log"
           sleep 5
-          adb shell pidof io.dropbridge.app
-          adb logcat -d -s AndroidRuntime:E > "$RUNNER_TEMP/dropbridge-runtime.log"
+          bounded 20s adb shell pidof io.dropbridge.app
+          bounded 20s adb logcat -d -s AndroidRuntime:E > "$RUNNER_TEMP/dropbridge-runtime.log"
           cat "$RUNNER_TEMP/dropbridge-runtime.log"
           if grep -F 'Process: io.dropbridge.app' "$RUNNER_TEMP/dropbridge-runtime.log"; then
             echo 'DropBridge crashed after launch.'
             exit 1
           fi
-          adb shell dumpsys activity activities | grep -F 'io.dropbridge.app/.MainActivity'
+          bounded 20s adb shell dumpsys activity activities | grep -F 'io.dropbridge.app/.MainActivity'
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

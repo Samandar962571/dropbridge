@@ -80,29 +80,34 @@ class LocalService:
         if self.loop.is_running():self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5)
 
-def self_test(path):
+def self_test(path, stage=lambda message: None):
+    stage("Check bundled web assets")
     from desktop.clipboard import safe_auto_text
     from desktop.proxy import ROOT
     assert (ROOT/"index.html").is_file() and (ROOT/"app.js").is_file() and (ROOT/"dropbridge.ico").is_file()
     assert safe_auto_text("https://example.com/hello")
     assert not safe_auto_text("123456")
     import tempfile, io, zipfile
+    stage("Check Windows device identity and DPAPI")
     with tempfile.TemporaryDirectory() as d:
         device=DeviceIdentity(d)
         assert DeviceIdentity(d).info()==device.info() # real DPAPI on Windows
         challenge={"room":"a"*64,"host":"b"*24,"guest":"c"*24,"nonce":"x"*22}
         assert device.check(device.pub,challenge,device.sign(challenge))["valid"]
+    stage("Import packaged Windows dependencies")
     # Ensure packaged dependencies import on Windows.
     import pyperclip, webview, pystray, psutil, win32crypt, win32pipe, win32file, win32security, win32api, pywintypes
     from PIL import Image,ImageDraw
     # Exercise the real packaged Win32 API, including the same-user IPC
     # route used when a second Explorer action reaches the tray instance.
+    stage("Start local Explorer sharing pipe")
     with tempfile.TemporaryDirectory() as d:
         sample=pathlib.Path(d)/"selected file.txt";sample.write_bytes(b"dropbridge")
         shares=PendingShares();wakeup=threading.Event()
         ipc=WindowsShareListener(shares,wakeup.set)
         try:
             ipc.start()
+            stage("Test file handoff over Windows pipe")
             result=handoff_windows([str(sample)])
             assert result=={"accepted":1,"rejected":0} and wakeup.wait(2)
             listed=shares.list()["files"]
@@ -111,6 +116,7 @@ def self_test(path):
             folder=pathlib.Path(d)/"selected folder";folder.mkdir()
             (folder/"nested").mkdir();(folder/"nested"/"test.txt").write_bytes(b"folder content")
             wakeup.clear()
+            stage("Test folder handoff over Windows pipe")
             assert handoff_windows([str(folder)])=={"accepted":1,"rejected":0} and wakeup.wait(2)
             item=next(e for e in shares.list()["files"] if e["name"]=="selected folder.zip")
             payload=shares.read_range(item["id"],0,item["size"]-1)[0]
@@ -118,7 +124,9 @@ def self_test(path):
                 assert zipped.testzip() is None
                 assert zipped.read("selected folder/nested/test.txt")==b"folder content"
         finally:
+            stage("Stop local Explorer sharing pipe")
             ipc.stop();shares.close()
+    stage("All checks passed")
     pathlib.Path(path).write_text("DropBridge Windows V2 package and share IPC self-test passed",encoding="utf-8")
 
 def main():

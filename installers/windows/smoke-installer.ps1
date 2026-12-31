@@ -16,7 +16,11 @@ $dataDir = Join-Path $env:LOCALAPPDATA 'DropBridge'
 $profileFiles = @('device.dpapi', 'preferences.json', 'trusted-devices.json', 'trusted-pairs.dpapi')
 
 function Invoke-Checked([string]$File, [string[]]$ArgsToPass) {
-    $proc = Start-Process -FilePath $File -ArgumentList $ArgsToPass -Wait -PassThru
+    $proc = Start-Process -FilePath $File -ArgumentList $ArgsToPass -PassThru
+    if (!$proc.WaitForExit(180000)) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        throw "$File exceeded the 180-second smoke-test timeout"
+    }
     if ($proc.ExitCode -ne 0) { throw "$File exited with code $($proc.ExitCode)" }
 }
 function Assert-Installed {
@@ -37,7 +41,12 @@ function Assert-Installed {
     }
     $report = Join-Path $env:RUNNER_TEMP 'dropbridge-installed-self-test.txt'
     Remove-Item $report -ErrorAction SilentlyContinue
-    Invoke-Checked $app @('--self-test', ('"' + $report + '"'))
+    try {
+        Invoke-Checked $app @('--self-test', ('"' + $report + '"'))
+    } finally {
+        if (Test-Path "$report.trace.txt") { Get-Content "$report.trace.txt" }
+        if (Test-Path $report) { Get-Content $report }
+    }
     if (!(Test-Path $report)) { throw 'Installed app did not create its self-test report' }
     Get-Content $report
 }

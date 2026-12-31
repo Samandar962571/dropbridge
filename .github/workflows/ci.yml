@@ -22,6 +22,7 @@ jobs:
       - run: python tests/test_desktop.py
       - run: python tests/test_nearby.py
       - run: python tests/test_external_share.py
+      - run: python tests/test_selftest_runner.py
       - run: npm test
       - run: playwright install --with-deps chromium
       - run: python tests/test_browser.py

@@ -21,9 +21,18 @@ jobs:
         shell: pwsh
         run: |
           $report = Join-Path $env:RUNNER_TEMP 'dropbridge-self-test.txt'
-          $process = Start-Process -FilePath '.\dist\DropBridge\DropBridge.exe' -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
-          if ($process.ExitCode -ne 0 -or !(Test-Path $report)) { throw 'Package self-test failed' }
-          Get-Content $report
+          $process = Start-Process -FilePath '.\dist\DropBridge\DropBridge.exe' -ArgumentList @('--self-test', ('"' + $report + '"')) -PassThru
+          try {
+            if (!$process.WaitForExit(120000)) {
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              throw 'Package self-test exceeded 120 seconds'
+            }
+            if ($process.ExitCode -ne 0 -or !(Test-Path $report)) { throw 'Package self-test failed' }
+            Get-Content $report
+          } finally {
+            if (Test-Path "$report.trace.txt") { Get-Content "$report.trace.txt" }
+            if (Test-Path $report) { Get-Content $report }
+          }
       - name: Build installer and SHA-256 checksums
         shell: pwsh
         run: ./installers/windows/build-installer.ps1
@@ -36,3 +45,11 @@ jobs:
           path: dist/release/
           if-no-files-found: error
           retention-days: 14
+      - name: Upload Windows self-test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DropBridge-Windows-Self-Test-Diagnostics
+          path: ${{ runner.temp }}/dropbridge-self-test*.txt
+          if-no-files-found: ignore
+          retention-days: 7

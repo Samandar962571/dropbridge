@@ -29,6 +29,25 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):Preferences(path).set_theme("bad")
             Preferences(path).set_theme("light")
             self.assertEqual(Preferences(path).theme,"light")
+            self.assertEqual(Preferences(path).pair_preferences(),{"remember":True,"shareIdentity":True,"autoApprove":True})
+            Preferences(path).set_pair_preferences({"remember":False,"autoApprove":False})
+            Preferences(path).set_name("My PC")
+            Preferences(path).set_theme("dark")
+            self.assertEqual(Preferences(path).pair_preferences(),{"remember":False,"shareIdentity":True,"autoApprove":False})
+            with self.assertRaises(ValueError):Preferences(path).set_pair_preferences({"remember":"false"})
+    def test_workspace_preferences_persist_and_validate(self):
+        with tempfile.TemporaryDirectory() as path:
+            p=Preferences(path)
+            self.assertEqual(p.workspace_preferences(),{"mode":"normal","autoFiles":True,"autoSend":False})
+            p.set_workspace_preferences({"mode":"clipboard","autoFiles":False,"autoSend":True})
+            p.set_theme("dark")
+            p.set_pair_preferences({"autoApprove":False})
+            p=Preferences(path)
+            self.assertEqual(p.workspace_preferences(),{"mode":"clipboard","autoFiles":False,"autoSend":True})
+            self.assertEqual(p.theme,"dark")
+            self.assertFalse(p.pair_preferences()["autoApprove"])
+            for value in ({"mode":"other"},{"autoFiles":"true"},{"autoSend":1},{"autoSend":"true"},{}):
+                with self.assertRaises(ValueError):p.set_workspace_preferences(value)
     def test_lan_address(self):
         self.assertTrue(private_ipv4("192.168.43.1"));self.assertTrue(private_ipv4("10.0.0.1"))
         for ip in ("8.8.8.8","localhost","127.0.0.1","192.168.1.1:90","http://192.168.0.1"):
@@ -52,6 +71,23 @@ class Tests(unittest.TestCase):
             host2.revoke(fid)
             self.assertFalse(DeviceIdentity(a,TestProtector()).check(guest.pub,challenge,sig)["trusted"])
 
+    def test_remembered_pairs_dpapi_and_revoke(self):
+        with tempfile.TemporaryDirectory() as a,tempfile.TemporaryDirectory() as b:
+            host=DeviceIdentity(a,TestProtector());guest=DeviceIdentity(b,TestProtector())
+            challenge={"room":"a"*64,"host":"2"*24,"guest":"3"*24,"nonce":"x"*22,"pair":guest.pub}
+            sig=guest.sign(challenge);handle="0123456789abcdef"*4
+            for role in ("guest","host"):
+                rec=host.remember_pair(guest.pub,challenge,sig,"Phone",handle,role,"https://dropbridge-6oq8.onrender.com")
+                self.assertEqual(rec["role"],role)
+            with self.assertRaises(ValueError):
+                host.remember_pair(guest.pub,challenge,sig,"Phone",handle,"guest","https://evil.example")
+            with self.assertRaises(ValueError):
+                host.remember_pair(guest.pub,{**challenge,"nonce":"y"*22},sig,"Phone",handle,"guest")
+            loaded=DeviceIdentity(a,TestProtector())
+            self.assertEqual(len(loaded.list_pairs()),2)
+            self.assertNotIn(handle.encode(),loaded.pairfile.read_bytes())
+            loaded.revoke(rec["id"])
+            self.assertEqual(DeviceIdentity(a,TestProtector()).list_pairs(),[])
     def test_default_off_and_baseline(self):
         b=MemoryClipboard("old clipboard text");c=Clipboard(b)
         self.assertIsNone(c.poll()["text"]);self.assertEqual(b.reads,0)
@@ -130,6 +166,29 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('content="http://192.168.1.9:8766"',body)
         finally:await runner.cleanup()
 
+    async def test_authenticated_pair_store_proxy(self):
+        with tempfile.TemporaryDirectory() as a,tempfile.TemporaryDirectory() as b:
+            host=DeviceIdentity(a,TestProtector());guest=DeviceIdentity(b,TestProtector())
+            runner,url=await bind(create_app(Clipboard(MemoryClipboard()),identity=host))
+            try:
+                async with ClientSession() as s:
+                    async with s.get(url) as r:
+                        token=re.search('name="dropbridge-native-token" content="([^"]+)"',await r.text()).group(1)
+                    headers={"X-DropBridge-Native":token}
+                    challenge={"room":"a"*64,"host":"2"*24,"guest":"3"*24,"nonce":"x"*22,"pair":guest.pub}
+                    data={"action":"device-pair-remember","pub":guest.pub,"challenge":challenge,
+                          "signature":guest.sign(challenge),"name":"Phone","handle":"0123456789abcdef"*4,
+                          "role":"host","base":"https://dropbridge-6oq8.onrender.com"}
+                    async with s.post(url+"/native/clipboard",json=data) as r:self.assertEqual(r.status,403)
+                    async with s.post(url+"/native/clipboard",headers={**headers,"Origin":"https://attacker.test"},json=data) as r:self.assertEqual(r.status,403)
+                    async with s.post(url+"/native/clipboard",headers=headers,json=data) as r:
+                        self.assertEqual(r.status,200);pair=await r.json();self.assertEqual(pair["role"],"host")
+                    async with s.post(url+"/native/clipboard",headers=headers,json={"action":"device-pairs"}) as r:
+                        self.assertEqual((await r.json())["pairs"],[pair])
+                    async with s.post(url+"/native/clipboard",headers=headers,json={"action":"device-pair-forget","id":pair["id"]}) as r:
+                        self.assertEqual((await r.json())["pairs"],[])
+                    self.assertEqual(host.list(),[])
+            finally:await runner.cleanup()
     async def test_auth_and_clipboard(self):
         b=MemoryClipboard("old text");app=create_app(Clipboard(b),upstream="http://127.0.0.1:12345")
         runner,url=await bind(app)
@@ -138,7 +197,7 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
                 async with s.get(url) as r:
                     self.assertEqual(r.status,200);body=await r.text()
                     token=re.search('name="dropbridge-native-token" content="([^"]+)"',body).group(1)
-                    self.assertIn("Windows V2.1.0",body)
+                    self.assertIn("Windows V2.2.3",body)
                 async with s.get(url,headers={"Host":"attacker.test"}) as r:self.assertEqual(r.status,403)
                 async with s.post(url+"/native/clipboard",json={"action":"paste"}) as r:self.assertEqual(r.status,403)
                 headers={"X-DropBridge-Native":token}

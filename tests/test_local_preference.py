@@ -32,7 +32,7 @@ try:
   host.locator('#copy-invite').click()
   guest.goto(host.evaluate('navigator.clipboard.readText()'))
   guest.locator('#device').fill('Phone');guest.locator('#join').click()
-  host.locator('#requests').get_by_role('button',name='Approve').click()
+  host.locator('#requests').get_by_role('button',name='Approve',exact=True).click()
   def wait_attempts(page,n):
    for _ in range(200):
     if page.evaluate('window.testRTC.length')>=n:return

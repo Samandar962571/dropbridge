@@ -50,9 +50,8 @@ try:
     h.get_by_role("button",name="Approve & remember").click();g.locator("#room").wait_for()
     h.get_by_role("button",name="Forget").first.wait_for()
     h.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
-    # Trust must be local to the receiving device. Browser guest explicitly
-    # remembers the verified host before it can automatically accept files.
-    g.get_by_role("button",name="Remember & auto-accept files").click()
+    # Guest explicitly opted in on joining and host explicitly remembered it.
+    # Mutual signed proof plus the encrypted grant creates the host pair.
     g.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
     h.locator("#files").set_input_files({"name":"host-auto.bin","mimeType":"application/octet-stream","buffer":b"host verified"})
     h.locator("#send-files").click()
@@ -76,8 +75,14 @@ try:
     paused.get_by_role("button",name="Accept once").wait_for();paused.get_by_role("button",name="Decline").click()
     h.get_by_role("button",name="Allow files automatically").click()
     g.locator("#leave").click();g.locator("#setup").wait_for()
-    # Fresh pending ID and nonce, same browser identity after full reload.
-    request(g);g.locator("#room").wait_for(timeout=20000)
+    # Native host and browser guest now use the same private, authenticated PIN rendezvous.
+    g.locator("#trusted-host-panel").wait_for(timeout=15000)
+    h.locator("#trusted-room-pin-panel").wait_for()
+    g.locator("#trusted-host-list").get_by_role("button",name="Native host · Join with PIN").click()
+    g.locator("#trusted-pin").fill(h.locator("#trusted-room-pin").inner_text())
+    g.locator("#trusted-join").click();g.locator("#room").wait_for(timeout=20000)
+    assert not g.locator("#pair-confirm").is_visible()
+    print("Native host + browser remembered PIN login: PASS",flush=True)
     assert h.locator("#requests .request").count()==0
     g.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
     g.locator("#native-trust-room").get_by_role("button",name="Forget").click()
@@ -143,8 +148,13 @@ try:
     native_request()
     h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
     h.get_by_role("button",name="Approve & remember").click();n.locator("#room").wait_for()
-    n.locator("#leave").click();n.locator("#setup").wait_for()
-    native_request();n.locator("#room").wait_for(timeout=20000)
+    n.get_by_text("Remembered device · auto-accept on",exact=True).wait_for(timeout=20000)
+    n.locator("#leave").click();n.locator("#trusted-host-panel").wait_for(timeout=15000)
+    h.locator("#trusted-room-pin-panel").wait_for()
+    n.locator("#trusted-host-list").get_by_role("button",name="Native host · Join with PIN").click()
+    n.locator("#trusted-pin").fill(h.locator("#trusted-room-pin").inner_text());n.locator("#trusted-join").click()
+    n.locator("#room").wait_for(timeout=20000)
+    print("Native host + native guest remembered PIN login: PASS",flush=True)
     h.get_by_text("LAN relay ready",exact=True).wait_for();n.get_by_text("LAN relay ready",exact=True).wait_for()
     h.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
     # Real encrypted file through the local-only relay, past the 50 MiB

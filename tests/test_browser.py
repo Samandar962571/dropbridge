@@ -41,7 +41,7 @@ def tab(p,view):
 def join(h,p,label,link):
  p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill(label);p.locator('#join').click()
  tab(h,'devices');h.get_by_text(label+' wants to connect.').wait_for()
- h.locator('#requests .request').filter(has_text=label).get_by_role('button',name='Approve').click()
+ h.locator('#requests .request').filter(has_text=label).get_by_role('button',name='Approve',exact=True).click()
  p.locator('#room').wait_for(state='visible')
 def text_to(p,text):
  tab(p,'send');p.locator('#text').fill(text);p.locator('#text').press('Enter');p.wait_for_function("document.querySelector('#text').value===''")
@@ -86,7 +86,7 @@ try:
   host_req.locator('.pair-code').wait_for()
   assert c.locator('#pair-confirm .pair-code').inner_text()==host_req.locator('.pair-code').inner_text()
   assert not c.locator('#room').is_visible()
-  host_req.get_by_role('button',name='Codes match — approve').click()
+  host_req.get_by_role('button',name='Codes match — approve',exact=True).click()
   assert not c.locator('#room').is_visible()
   c.locator('#pair-confirm').get_by_role('button',name='Codes match',exact=True).click()
   c.locator('#room').wait_for()
@@ -106,6 +106,30 @@ try:
   select(h,'Phone');text_to(h,'Phone only secret');tab(b,'transfers');b.get_by_text('Phone only secret',exact=True).wait_for()
   assert not c.get_by_text('Phone only secret',exact=True).count()
   print('Theme + desktop dashboard + mobile tabs + selected broadcast: PASS',flush=True)
+  # Sender auto-send is a separate opt-in. Off means draft only, even
+  # while connected. On sends just the new attachment to selected peer;
+  # group bystanders must never see it.
+  h.locator('#settings-open').click();assert not h.locator('#auto-send').is_checked();h.locator('#settings-close').click()
+  h.locator('#files').set_input_files({'name':'manual-draft.bin','mimeType':'application/octet-stream','buffer':b'manual'})
+  h.wait_for_timeout(350)
+  assert not row(b,'manual-draft.bin').count() and row(h,'manual-draft.bin').count()==0
+  h.locator('#send-files').click();download_file(b,'manual-draft.bin',b'manual')
+  row(h,'manual-draft.bin').get_by_text('Delivered ✓',exact=False).wait_for()
+  h.locator('#settings-open').click();h.locator('#auto-send').check();h.locator('#settings-close').click()
+  select(h,'Phone')
+  h.locator('#files').set_input_files({'name':'auto-pick.bin','mimeType':'application/octet-stream','buffer':b'auto picker'})
+  download_file(b,'auto-pick.bin',b'auto picker')
+  row(h,'auto-pick.bin').get_by_text('Delivered ✓',exact=False).wait_for()
+  assert not row(c,'auto-pick.bin').count()
+  h.evaluate("""()=>{const dt=new DataTransfer();dt.items.add(new File(['drop payload'],'auto-drop.bin'));document.querySelector('#dropzone').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}))}""")
+  download_file(b,'auto-drop.bin',b'drop payload');row(h,'auto-drop.bin').get_by_text('Delivered ✓',exact=False).wait_for()
+  assert not row(c,'auto-drop.bin').count()
+  h.locator('#settings-open').click();h.locator('#auto-send').uncheck();h.locator('#settings-close').click()
+  print('Auto-send defaults off; attachment/drop opt-in only to selected verified peer: PASS',flush=True)
+  # Receiver can explicitly authorize ordinary files for this room.
+  data_chat_preauth=b'ordinary transfer' * 500
+  select(h,'Phone');choose_file(h,'preauthorized.bin',data_chat_preauth);download_file(b,'preauthorized.bin',data_chat_preauth,'Always accept')
+  row(h,'preauthorized.bin').get_by_text('Delivered ✓',exact=False).wait_for()
   # The chat has independent conversations, unread count, receipt and back view;
   # chat traffic never becomes a transfer card.
   n=h.locator('#transfers .transfer').count()
@@ -127,9 +151,53 @@ try:
   b.locator('#chat-target option').filter(has_text='Laptop (1 new)').wait_for(state='attached');b.locator('#chat-target').select_option(label='Laptop (1 new)')
   b.locator('#chat-messages').get_by_text('Private chat test',exact=True).wait_for()
   assert not c.locator('#chat-messages').get_by_text('Private chat test',exact=True).count()
+  assert not b.locator('#chat-messages .chat-sender').count(), 'Direct chat must not repeat sender names'
+  assert c.locator('#chat-messages .chat-sender').count(), 'Group chat labels retained'
+  composer_before=b.locator('.chat-compose').bounding_box()['y']
+  h.locator('#chat-input').fill('Display long message\n' * 36);h.locator('#chat-send').click()
+  b.locator('#chat-messages').get_by_text('Display long message',exact=False).wait_for()
+  assert abs(b.locator('.chat-compose').bounding_box()['y']-composer_before)<3,'Composer must remain anchored'
+
   assert h.locator('#transfers .transfer').count()==n
+  attachment=b'chat explicit approval' * 3000
+  h.locator('#chat-files').set_input_files({'name':'chat-approved.bin','mimeType':'application/octet-stream','buffer':attachment})
+  h.locator('#chat-file-draft').wait_for()
+  assert not b.locator('#chat-messages .chat-message').filter(has_text='chat-approved.bin').count()
+  h.locator('#chat-send').click()
+  offer=b.locator('#chat-messages .chat-message').filter(has_text='chat-approved.bin')
+  offer.get_by_role('button',name='Accept once',exact=True).wait_for(timeout=30000)
+  assert offer.get_by_role('button',name='Always accept (this session)',exact=True).count()
+  assert not offer.get_by_role('link',name='Download file',exact=False).count()
+  b.wait_for_timeout(600)
+  assert offer.get_by_role('button',name='Accept once',exact=True).is_visible(), 'Chat file must not autoaccept'
+  offer.get_by_role('button',name='Always accept (this session)',exact=True).click()
+  download=offer.get_by_role('link',name='Download file',exact=False)
+  download.wait_for(timeout=60000)
+  with b.expect_download() as info:download.click()
+  assert info.value.path().read_bytes()==attachment
+  assert not c.locator('#chat-messages').get_by_text('chat-approved.bin',exact=False).count()
+  h.locator('#chat-back').click();h.locator('#settings-open').click();h.locator('#auto-send').check();h.locator('#settings-close').click();h.locator('#chat-open').click()
+  h.locator('#chat-files').set_input_files({'name':'chat-session-next.bin','mimeType':'application/octet-stream','buffer':attachment})
+  offer2=b.locator('#chat-messages .chat-message').filter(has_text='chat-session-next.bin')
+  download2=offer2.get_by_role('link',name='Download file',exact=False)
+  download2.wait_for(timeout=60000)
+  with b.expect_download() as info:download2.click()
+  assert info.value.path().read_bytes()==attachment
+  assert not offer2.get_by_role('button',name='Accept once',exact=True).count()
+  # A private-chat grant does not extend to Everyone or another sender.
+  h.locator('#chat-target').select_option(label='Everyone in room')
+  b.locator('#chat-target').select_option(label='Everyone in room')
+  h.locator('#chat-files').set_input_files({'name':'chat-other-scope.bin','mimeType':'application/octet-stream','buffer':b'scope only'})
+  offer3=b.locator('#chat-messages .chat-message').filter(has_text='chat-other-scope.bin')
+  offer3.get_by_role('button',name='Accept once',exact=True).wait_for()
+  offer3.get_by_role('button',name='Decline',exact=True).click()
+  c.locator('#chat-messages .chat-message').filter(has_text='chat-other-scope.bin').get_by_role('button',name='Decline',exact=True).click()
+
   for p in (h,b,c):p.locator('#chat-back').click()
+  h.locator('#settings-open').click();h.locator('#auto-send').uncheck();h.locator('#settings-close').click()
   assert h.locator('#room').is_visible()
+  tab(b,'devices');b.get_by_role('button',name='Revoke auto-accept').click()
+  print('Chat attachment explicit approval despite room trust, bytes exact; direct labels and pinned composer: PASS',flush=True)
   print('Chat group + direct + unread + delivery + separate inbox + back: PASS',flush=True)
   # A 4 MiB file traverses over 85 binary chunks; 64/24 chunk in-flight window.
   data=bytes(range(256))*16384
@@ -203,8 +271,18 @@ try:
   tab(b,'transfers');b.screenshot(path=str(ROOT/'mobile-v11-preview.png'),full_page=False)
   h.locator('#peer-list .peer').filter(has_text='Relay PC').get_by_role('button',name='Remove').click()
   c.locator('#setup').wait_for();h.locator('#leave').click();b.locator('#setup').wait_for()
+  # Rejoining a new room must not inherit the old chat-session grant.
+  assert b.locator('#device').input_value()=='Phone'
+  h.locator('#create').click();h.locator('#room').wait_for();h.locator('#copy-invite').click();new_link=h.evaluate('navigator.clipboard.readText()')
+  join(h,b,'Phone',new_link)
+  h.get_by_text(route).wait_for(timeout=30000);h.locator('#chat-open').click();h.locator('#chat-target').select_option(label='Phone')
+  b.locator('#chat-open').click();b.locator('#chat-target').select_option(label='Laptop')
+  h.locator('#chat-files').set_input_files({'name':'new-session-consent.bin','mimeType':'application/octet-stream','buffer':b'new session'})
+  h.locator('#chat-file-draft-send').click()
+  new_offer=b.locator('#chat-messages .chat-message').filter(has_text='new-session-consent.bin')
+  new_offer.get_by_role('button',name='Accept once',exact=True).wait_for();new_offer.get_by_role('button',name='Decline',exact=True).click()
   assert not errors,errors
-  print('Room revocation and leave: PASS',flush=True)
+  print('Room revocation, persistent device name and chat consent reset across rooms: PASS',flush=True)
   browser.close()
 finally:
  proc.terminate();proc.wait()

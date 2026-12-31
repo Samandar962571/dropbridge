@@ -1,0 +1,4 @@
+@echo off
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0ENABLE-EXPLORER-SHARING-WINDOWS.ps1"
+if errorlevel 1 echo Local-test shortcut could not be installed.
+pause

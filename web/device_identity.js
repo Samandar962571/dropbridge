@@ -8,15 +8,15 @@ function openDB(){
   r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
  });
 }
-function read(db){
+function read(db,keyName="key"){
  return new Promise((resolve,reject)=>{
-  const req=db.transaction('identity','readonly').objectStore('identity').get('key');
+  const req=db.transaction('identity','readonly').objectStore('identity').get(keyName);
   req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
  });
 }
-function put(db,value){
+function put(db,value,keyName="key"){
  return new Promise((resolve,reject)=>{
-  const tx=db.transaction('identity','readwrite');tx.objectStore('identity').put(value,'key');
+  const tx=db.transaction('identity','readwrite');tx.objectStore('identity').put(value,keyName);
   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
  });
 }
@@ -71,3 +71,33 @@ export function browserRememberFileDevice(id,name){
 export function browserForgetFileDevice(id){
  localStorage.setItem(FILE_TRUST_KEY,JSON.stringify(browserFileTrust().filter(d=>d.id!==id)))
 }
+
+
+// Pair capabilities are stored beside the non-extractable device key in
+// IndexedDB, not in public URLs or localStorage. A handle alone authorizes
+// nothing: remembered PIN login still needs both stable-key signatures.
+const PAIRS_KEY='trusted-pairs-v1';
+const validPairRecord=d=>d&&typeof d.id==='string'&&/^[a-f0-9]{64}$/.test(d.id)&&typeof d.name==='string'&&typeof d.pub==='string'&&/^[A-Za-z0-9_-]{87}$/.test(d.pub)&&typeof d.handle==='string'&&/^[a-f0-9]{64}$/.test(d.handle)&&['host','guest'].includes(d.role)&&typeof d.base==='string'&&d.base.length<=200;
+export async function browserPairTrust(){
+ const db=await openDB();
+ try{const records=await read(db,PAIRS_KEY);return Array.isArray(records)?records.filter(d=>validPairRecord(d)&&browserFileTrust().some(t=>t.id===d.id)).slice(0,200):[]}finally{db.close()}
+}
+async function changePairs(change){
+ const db=await openDB();
+ try{return await new Promise((resolve,reject)=>{
+  const tx=db.transaction('identity','readwrite'),store=tx.objectStore('identity'),r=store.get(PAIRS_KEY);let result;
+  r.onsuccess=()=>{try{const records=Array.isArray(r.result)?r.result.filter(validPairRecord):[];result=change(records);store.put(result,PAIRS_KEY)}catch(e){reject(e);tx.abort()}};
+  tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Pair store update cancelled'))
+ })}finally{db.close()}
+}
+export async function browserRememberPair(pub,challenge,signature,name,handle,role,base){
+ const proof=await verifyDevice(pub,challenge,signature);
+ const item={id:proof.id,name:String(name).slice(0,32),pub,handle,role,base};
+ if(!proof.valid||!validPairRecord(item))throw Error('Device pair proof invalid');
+ await changePairs(records=>{
+  const list=records.filter(d=>!(d.id===item.id&&d.role===item.role&&d.base===item.base));
+  if(list.length>=200)throw Error('Remembered pairs full');return [...list,item]
+ });
+ browserRememberFileDevice(proof.id,item.name);return item;
+}
+export async function browserForgetPair(id){await changePairs(records=>records.filter(d=>d.id!==id));browserForgetFileDevice(id)}

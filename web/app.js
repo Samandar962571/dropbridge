@@ -1,17 +1,250 @@
+import {makeReceivedZip} from './bulk_zip.js';
 import {randomId,roomFromSecret,keyMaterial,makeIdentity,proof,peerKey,pack,unpack,packChunk,unpackChunk,CHUNK_SIZE,bytesToB64,b64ToBytes,shortPairKey} from './crypto.js';
 import {classifyPeer,roomMode} from './network.js';
-import {prepareDirectBatch} from './transfer.js';
-import {browserDevice,verifyDevice,browserFileTrust,browserRememberFileDevice,browserForgetFileDevice} from './device_identity.js';
+import {prepareDirectBatch,eligibleAutoTargets} from './transfer.js';
+import {browserDevice,verifyDevice,browserFileTrust,browserRememberFileDevice,browserForgetFileDevice,browserPairTrust,browserRememberPair,browserForgetPair} from './device_identity.js';
 const $=id=>document.getElementById(id), el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const nativeToken=document.querySelector('meta[name="dropbridge-native-token"]')?.content||'';
 const nativeBase=document.querySelector('meta[name="dropbridge-native-base"]')?.content||location.origin;
 const isNative=!!nativeToken;
 const nativeMode=document.querySelector('meta[name="dropbridge-native-mode"]')?.content||'';
+let externalFiles=[],externalBusy=false,externalSignature='',externalFlow=null;
+// A shell share is one-shot and never retargets itself after disconnect/cancel.
+const externalSeen=new Set();
+try{for(const id of JSON.parse(sessionStorage.getItem('dropbridge-shell-seen')||'[]'))if(typeof id==='string')externalSeen.add(id)}catch{}
+async function externalApi(path,options={}){
+ const response=await fetch('/native/external-share'+path,{...options,headers:{'X-DropBridge-Native':nativeToken,...options.headers}});
+ if(!response.ok)throw Error('Local shared file unavailable. Choose it again.');return response
+}
+function localExternalFile(entry){
+ return {externalId:entry.id,name:entry.name,size:entry.size,slice(start,end){
+  const boundedEnd=Math.min(entry.size,end);
+  return {arrayBuffer:async()=>{
+    if(boundedEnd<=start)return new ArrayBuffer(0);
+    const result=await externalApi('/file/'+encodeURIComponent(entry.id),{headers:{Range:'bytes='+start+'-'+(boundedEnd-1)}});
+    if(result.status!==206)throw Error('Local file range unavailable');
+    const data=await result.arrayBuffer();if(data.byteLength!==boundedEnd-start)throw Error('Local file changed');return data
+  }}
+ }}
+}
+async function removeExternalFile(id){
+ await externalApi('/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+ files=files.filter(f=>f.externalId!==id);renderFiles();await checkExternalFiles()
+}
+async function checkExternalFiles(){
+ if(!isNative||externalBusy)return;externalBusy=true;
+ try{
+  const data=await (await externalApi('')).json();
+  if(Number.isInteger(data.rejected)&&data.rejected>0){notice('Some Windows selections could not be queued. Choose ordinary local files or folders under 1 GiB, without links or special files.');await externalApi('/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clearRejected:true})}).catch(()=>{})}
+  const next=Array.isArray(data.files)?data.files.filter(f=>f&&typeof f.id==='string'&&typeof f.name==='string'&&Number.isSafeInteger(f.size)&&f.size>=0&&f.size<=1073741824).slice(0,20):[];
+  const sig=JSON.stringify(next);
+  externalFiles=next;
+  if(sig!==externalSignature){
+   externalSignature=sig;renderExternalFiles();
+   const fresh=next.filter(f=>!externalSeen.has(f.id));
+   for(const f of fresh)externalSeen.add(f.id);try{sessionStorage.setItem('dropbridge-shell-seen',JSON.stringify([...externalSeen].slice(-100)))}catch{}
+   if(fresh.length)queueExternalShare(fresh);
+   if(externalFlow){externalFlow.ids=externalFlow.ids.filter(id=>next.some(f=>f.id===id));if(!externalFlow.ids.length)cancelExternalFlow()}
+   renderExternalFiles();
+  }
+ }catch{}finally{externalBusy=false}
+}
+function renderExternalFiles(){
+ for(const name of ['external-share-home','external-share-room']){$(name).hidden=!externalFiles.length}
+ $('external-chat-ready').hidden=!externalFiles.length;
+ $('external-cancel-auto').hidden=!externalFlow;$('external-qr-note').hidden=!externalFlow;
+ updateExternalControls();
+ $('external-count-home').textContent=externalFiles.length+' file'+(externalFiles.length===1?'':'s')+' ready to share';
+ $('external-count-room').textContent=externalFiles.length+' local file'+(externalFiles.length===1?'':'s')+' ready to review';
+ for(const id of ['external-list-home','external-list-room']){
+  const list=$(id);list.replaceChildren();
+  for(const f of externalFiles){const row=el('div',undefined,'file-row');row.append(el('span',f.name+' · '+bytes(f.size)),button('Remove',()=>removeExternalFile(f.id).catch(e=>notice(e.message)),'linkbtn'));list.append(row)}
+ }
+}
+function updateExternalControls(){
+ const targets=selected(),p=targets[0],sendButton=$('external-send');
+ sendButton.disabled=!me||filesSending||uiPrefs.mode!=='normal'||!externalFiles.length||targets.length!==1;
+ const autoReady=!!(p&&externalFlow?.peerId===p.id&&explicitSelection.has(p.id));
+ const status=filesSending?'A file transfer is in progress.':!me?'Connect a recipient first.':targets.length!==1?'Select exactly one connected recipient in the list below.':!p.directShare?'Recipient capability not confirmed. Sending now will open the ordinary file draft for review, not start a transfer.':autoReady?'Automatic share ready. The intended receiver must approve.':'Ready to send directly. The receiver must approve.';
+ setText($('external-auto-status'),externalFiles.length?status:'');
+}
+function sendExternalQueued(){
+ // Clicking Send is a fresh, explicit choice of one authenticated current peer.
+ // Never fall back to an older peer automatically; review its ordinary draft.
+ const targets=selected();
+ if(filesSending||uiPrefs.mode!=='normal'||targets.length!==1||!externalFiles.length)return notice('Select exactly one connected recipient.');
+ if(!targets[0].directShare){addExternalDraft();return;}
+ const batch=externalFiles.map(localExternalFile);
+ cancelExternalFlow();
+ return sendFiles(batch,targets,false,true);
+}
+function cancelExternalFlow(){if(externalFlow)clearTimeout(externalFlow.timer);externalFlow=null;renderExternalFiles()}
+function startExternalSenderRoom(ids=externalFiles.map(f=>f.id)){
+ if(!ids.length||me||externalFlow||$('setup').hidden)return;
+ changeMode('normal',false);setup(true,null,ids)
+}
+function queueExternalShare(entries){
+ const ids=entries.map(f=>f.id);
+ // Never replace the first approved batch while a room is opening.
+ if(externalFlow){notice('More files are ready to review; the pending share will not expand automatically.');return}
+ // A shell-selected share may open a fresh QR room. An invitation already
+ // being joined or a reconnect takes precedence; keep files for manual review.
+ if(!me&&!rejoining&&!$('setup').hidden&&$('invite-banner').hidden&&!$('code').value.trim()){
+  startExternalSenderRoom(ids);return
+ }
+ if(!me){notice('Files from Windows are ready. Review after connecting.');return}
+ const targets=eligibleAutoTargets(selected(),explicitSelection,peers);
+ externalFlow={ids,peerId:targets.length===1?targets[0].id:null,awaitApproval:host&&targets.length!==1};
+ changeMode('normal');
+ if(externalFlow.awaitApproval){
+  // The prior session may be on Home/Send (or have a collapsed QR).
+  // Reopen the scanner-ready invitation before any receiver is chosen.
+  setQR(true);window.DropBridgeLayout?.show('devices');
+  notice('Scan this QR and approve the intended receiver. Files will be offered automatically.');
+  requestAnimationFrame(()=>{if(externalFlow?.awaitApproval&&!externalFlow.peerId)$('qr-toggle').scrollIntoView({block:'nearest',behavior:'instant'})});
+ }else if(!externalFlow.peerId){
+  window.DropBridgeLayout?.show('send');notice('Select exactly one connected receiver for these Windows files.');
+ }else window.DropBridgeLayout?.show('send');
+ renderExternalFiles();maybeSendExternal();
+}
+function bindExternalPeer(id){
+ if(externalFlow?.awaitApproval&&!externalFlow.peerId)externalFlow.peerId=id;
+}
+function selectExternalTarget(){
+ if(!externalFlow||externalFlow.peerId)return;
+ const targets=eligibleAutoTargets(selected(),explicitSelection,peers);
+ if(targets.length===1){externalFlow.peerId=targets[0].id;maybeSendExternal()}
+}
+function maybeSendExternal(){
+ const flow=externalFlow,p=flow&&peers.get(flow.peerId);
+ if(!flow||!p?.key||!explicitSelection.has(p.id)||filesSending||uiPrefs.mode==='clipboard')return;
+ if(!p.directShare){
+  if(!flow.timer)flow.timer=setTimeout(()=>{if(externalFlow===flow){cancelExternalFlow();notice('Recipient needs an updated DropBridge for automatic direct sharing. Files remain in your queue; use ordinary Send manually if intended.')}},15000);
+  return;
+ }
+ const chosen=flow.ids.map(id=>externalFiles.find(f=>f.id===id)).filter(Boolean).map(localExternalFile);
+ cancelExternalFlow(); // consume before async work; no duplicate sends or retry-on-reconnect
+ if(chosen.length)sendFiles(chosen,[p],true,true);
+}
+function addExternalDraft(){
+ cancelExternalFlow();
+ if(!me){notice('Create or join a private room first. Files stay in your Windows queue.');return}
+ changeMode('normal');window.DropBridgeLayout?.show('send');
+ const seen=new Set(files.map(f=>f.externalId).filter(Boolean));
+ for(const f of externalFiles)if(!seen.has(f.id)&&files.length<20)files.push(localExternalFile(f));
+ renderFiles();notice('Review the draft and press Send selected files. Older receivers use ordinary transfers and may auto-accept according to their settings.')
+}
+function startReceiveDirect(){changeMode('normal',false);setup(true)}
 const PUBLIC_BASE='https://dropbridge-6oq8.onrender.com';
+let startNearbyVisible=false,nearbyBusy=false;
+const NEARBY_PENDING='dropbridge-nearby-pending-v1';
+function nearbyAddress(address){
+ return typeof address==='string'&&/^(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(address)&&address.split('.').every(n=>Number(n)<=255)
+}
+function nearbyTicket(ticket){return typeof ticket==='string'&&/^[A-Za-z0-9_-]{43}$/.test(ticket)}
+async function scanNearby(){
+ if(!isNative||nearbyBusy||me||$('setup').hidden)return;
+ nearbyBusy=true;$('nearby-scan').disabled=true;$('nearby-result').textContent='Looking for devices on this network…';
+ try{
+  const result=await nativeCall('nearby-scan'),list=$('nearby-devices');list.replaceChildren();
+  const devices=Array.isArray(result.devices)?result.devices.filter(d=>d&&typeof d.name==='string'&&nearbyAddress(d.address)&&nearbyTicket(d.ticket)).slice(0,32):[];
+  for(const d of devices){const row=button(d.name.slice(0,32)+' · '+d.address+' · Connect',()=>joinNearby(d),'secondary nearby-device');list.append(row)}
+  $('nearby-result').textContent=devices.length?'Select a device to request a private connection.':'No discoverable nearby room. Start one on the other device and refresh.'
+ }catch(e){$('nearby-result').textContent='Unable to scan the local network: '+e.message}
+ finally{nearbyBusy=false;$('nearby-scan').disabled=false}
+}
+async function joinNearby(d){
+ if(!nearbyAddress(d.address)||!nearbyTicket(d.ticket)||nearbyBusy||me||$('setup').hidden)return;
+ nearbyBusy=true;
+ try{
+  await pairPrefsPending;await saveDeviceName();
+  if(nativeMode==='join'&&new URL(nativeBase).hostname===d.address){await setup(false,d.ticket);return}
+  sessionStorage.setItem(NEARBY_PENDING,JSON.stringify({kind:'join',address:d.address,ticket:d.ticket,expires:Date.now()+45000}));
+  await nativeCall('mode-set',{mode:'join',address:d.address});location.replace('/')
+ }catch(e){sessionStorage.removeItem(NEARBY_PENDING);notice(e.message)}finally{nearbyBusy=false}
+}
+async function hostNearby(){
+ if(!isNative||nearbyBusy||me||$('setup').hidden)return;
+ nearbyBusy=true;
+ try{
+  await pairPrefsPending;await saveDeviceName();
+  if(nativeMode==='host'){startNearbyVisible=true;await setup(true);return}
+  const info=await nativeCall('mode-info'),addresses=(info.adapters||[]).filter(a=>nearbyAddress(a.address));
+  const address=addresses.find(a=>a.address===$('native-adapter').value)?.address||addresses[0]?.address;
+  if(!address)throw Error('Connect to a private Wi-Fi or Ethernet network first.');
+  sessionStorage.setItem(NEARBY_PENDING,JSON.stringify({kind:'host',expires:Date.now()+45000}));
+  await nativeCall('mode-set',{mode:'host',address});location.replace('/')
+ }catch(e){sessionStorage.removeItem(NEARBY_PENDING);notice(e.message)}finally{nearbyBusy=false}
+}
+async function setNearbyVisible(visible){
+ if(!isNative||nativeMode!=='host'||!host||!room)return;
+ const g=generation;$('nearby-visible').disabled=true;$('nearby-visible-status').textContent=visible?'Starting nearby discovery…':'Hiding this room…';
+ try{const result=await nativeCall('nearby-visible',{visible,room});if(g!==generation)return;$('nearby-visible').checked=result.visible===true;$('nearby-visible-status').textContent=result.visible?'Visible to nearby devices. Verify and approve new connections.':'Not visible in nearby discovery.'}
+ catch(e){if(g===generation){$('nearby-visible').checked=false;$('nearby-visible-status').textContent='Discovery unavailable: '+e.message}}
+ finally{$('nearby-visible').disabled=false}
+}
+function restoreNearbyAction(){
+ if(!isNative)return false;
+ let action;try{action=JSON.parse(sessionStorage.getItem(NEARBY_PENDING)||'null');sessionStorage.removeItem(NEARBY_PENDING)}catch{return false}
+ if(!action||action.expires<Date.now())return false;
+ if(action.kind==='host'&&nativeMode==='host'){startNearbyVisible=true;setup(true);return true}
+ if(action.kind==='join'&&nativeMode==='join'&&new URL(nativeBase).hostname===action.address&&nearbyTicket(action.ticket)){setup(false,action.ticket);return true}
+ return false
+}
 let nativeSendPeers=new Set(),nativeReceivePeers=new Set(),nativePolling=false,nativeEpoch=0,nativeControl=Promise.resolve(),nativeConfiguring=0;
 let joinIdentity=null,pendingGuestId=null,allowRememberedAuto=true;
 const pendingTrust=new Map(),pausedFileTrust=new Set(),forgottenFileTrust=new Set();
 let shareHostIdentity=false;
+let selectedTrustedHost=null,trustedRegisterTimer=null,trustedRegisterEpoch=0,registeredPairs=[];
+const PAIR_PREFS_KEY='dropbridge-pair-preferences-v1';
+let pairPrefsPending=Promise.resolve();
+function loadPairPrefs(){
+ const defaults={remember:true,shareIdentity:true,autoApprove:true};
+ if(isNative){
+  for(const [key,meta] of Object.entries({remember:'dropbridge-native-remember',shareIdentity:'dropbridge-native-share-identity',autoApprove:'dropbridge-native-auto-approve'})){
+   const value=document.querySelector('meta[name="'+meta+'"]')?.content;
+   if(value==='false'||value==='true')defaults[key]=value==='true'
+  }
+ }else try{const saved=JSON.parse(localStorage.getItem(PAIR_PREFS_KEY)||'{}');for(const key of Object.keys(defaults))if(typeof saved[key]==='boolean')defaults[key]=saved[key]}catch{}
+ return defaults
+}
+let pairPrefs=loadPairPrefs();
+const UI_PREFS_KEY='dropbridge-workspace-prefs-v1';
+function loadUiPrefs(){
+ if(isNative){const mode=document.querySelector('meta[name="dropbridge-native-workspace-mode"]')?.content,files=document.querySelector('meta[name="dropbridge-native-auto-files"]')?.content,send=document.querySelector('meta[name="dropbridge-native-auto-send"]')?.content;return {mode:['normal','chat','clipboard'].includes(mode)?mode:'normal',autoFiles:files!=='false',autoSend:send==='true'}}
+ try{const l=JSON.parse(localStorage.getItem(UI_PREFS_KEY)||'{}');return {mode:['normal','chat','clipboard'].includes(l.mode)?l.mode:'normal',autoFiles:l.autoFiles!==false,autoSend:l.autoSend===true}}catch{return {mode:'normal',autoFiles:true,autoSend:false}}
+}
+const uiPrefs=loadUiPrefs();
+function saveUiPrefs(){
+ if(isNative){const snapshot={...uiPrefs};pairPrefsPending=pairPrefsPending.catch(()=>{}).then(()=>nativeCall('workspace-preferences-set',snapshot)).catch(()=>notice('Could not save the workspace preference.'))}
+ else try{localStorage.setItem(UI_PREFS_KEY,JSON.stringify(uiPrefs))}catch{}
+}
+function setQR(expanded){$('qr').hidden=!expanded;$('qr-toggle').setAttribute('aria-expanded',String(expanded));$('qr-toggle-label').textContent=expanded?'− Hide QR':'▦ Show QR';$('invite-instructions').hidden=!expanded}
+function syncSettings(){ $('auto-files').checked=uiPrefs.autoFiles; $('auto-send').checked=uiPrefs.autoSend; $('workspace-mode').value=uiPrefs.mode; $('chat-mode').value='chat'; }
+function changeMode(mode,activate=true){
+ if(!['normal','chat','clipboard'].includes(mode))return;
+ if(mode!=='normal'&&externalFlow)cancelExternalFlow();
+ uiPrefs.mode=mode;saveUiPrefs();syncSettings();
+ document.body.dataset.workspaceMode=mode;
+ $('room-description').textContent=mode==='clipboard'?'Send text and links, or sync clipboard with your devices':'Send files, links and text between your devices';
+ $('send-panel').querySelector('h2').textContent=mode==='clipboard'?'Clipboard':'Send';
+ if(mode==='clipboard')window.DropBridgeLayout?.show('send');
+ if(me&&activate){if(mode==='chat')openChat();else if(chatVisible())closeChat(false)}
+ renderPeers();enable()
+}
+function savePairPref(field,value){
+ if(typeof value!=='boolean'||!(field in pairPrefs))return;
+ pairPrefs[field]=value;
+ if(isNative)pairPrefsPending=pairPrefsPending.catch(()=>{}).then(()=>nativeCall('pair-preferences-set',{[field]:value})).catch(()=>{notice('Could not save your connection preference.')});
+ else try{localStorage.setItem(PAIR_PREFS_KEY,JSON.stringify(pairPrefs))}catch{}
+}
+function applyPairPrefs(){
+ $('remember-join').checked=pairPrefs.remember;$('invite-remember').checked=pairPrefs.remember;
+ $('host-file-identity').checked=pairPrefs.shareIdentity;
+ $('trust-auto').checked=pairPrefs.autoApprove;$('web-trust-auto').checked=pairPrefs.autoApprove;
+}
+
+const validHandle=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 // A resume credential is issued only after approval and belongs to one
 // browser tab's guest session. Never persist invitation secrets to localStorage.
 const RESUME_STORAGE='dropbridge-guest-session-v1';
@@ -30,11 +263,11 @@ const MAX_MEMORY=(IS_MOBILE?128:256)*1024*1024,MAX_DIRECT=1024*1024*1024,MAX_REL
 const CAN_SAVE=typeof window.showSaveFilePicker==='function'&&isSecureContext;
 const MAX_RECEIVE=CAN_SAVE?MAX_DIRECT:MAX_MEMORY;
 let ws,room,secret,me,host=false,identity,material,config={stun:'',relayFileLimit:MAX_RELAY},generation=0;
-const peers=new Map(),selection=new Set(),requests=new Map(),incoming=new Map(),outgoing=new Map(),urls=new Set(),seen=new Map(),completedIncoming=new Map();
+const peers=new Map(),selection=new Set(),explicitSelection=new Set(),requests=new Map(),incoming=new Map(),outgoing=new Map(),urls=new Set(),seen=new Map(),completedIncoming=new Map();
 let files=[],receivedBytes=0, noticeTimer, wsQueue=Promise.resolve(), localProof,textSending=false,filesSending=false;
 const chatHistory=[],chatUnread=new Map(),chatTyping=new Map(),CHAT_MAX=250,CHAT_TEXT_MAX=4000;
 let shortGuest=null,shortExpiry=null,shortRequestTimer=null;const shortHosts=new Map();
-let chatTarget='all',chatSending=false,typingAt=0;
+let chatTarget='all',chatSending=false,chatFilesBusy=false,typingAt=0,chatDraft=null,chatSelectionExplicit=false,chatExplicitPeers=new Set();
 const chatTargets=()=>chatTarget==='all'?[...peers.values()].filter(p=>p.key):[peers.get(chatTarget)].filter(p=>p?.key);
 const chatVisible=()=>!$('chat-screen').hidden;
 function chatCount(){const n=[...chatUnread.values()].reduce((a,b)=>a+b,0);$('chat-unread').hidden=!n;$('chat-unread').textContent=n>99?'99+':String(n)}
@@ -42,11 +275,11 @@ function setText(node,value){if(node.textContent!==value)node.textContent=value}
 function chatStatus(){
  const ts=chatTargets(),typing=[...chatTyping.values()].filter(x=>x.until>Date.now()&&x.target===chatTarget).map(x=>x.name);
  setText($('chat-status'),typing.length?typing.join(', ')+' typing…':ts.length?ts.length+' connected · encrypted · this room only':'No connected recipients');
- $('chat-send').disabled=chatSending||!ts.length||!$('chat-input').value.trim();
+ $('chat-send').disabled=chatSending||!ts.length||(!$('chat-input').value.trim()&&!chatDraft);$('chat-attach').disabled=!ts.length||chatFilesBusy;$('chat-media-picker').disabled=$('chat-attach').disabled;
 }
 function refreshChatTargets(){
  const select=$('chat-target');if(!select)return;
- if(chatTarget!=='all'&&!peers.get(chatTarget)?.key)chatTarget='all';
+ if(chatTarget!=='all'&&!peers.get(chatTarget)?.key){chatTarget='all';chatSelectionExplicit=false;chatExplicitPeers.clear();clearChatDraft()}
  const opts=[el('option','Everyone in room')];opts[0].value='all';
  for(const p of peers.values())if(p.key){const o=el('option',p.name);o.value=p.id;opts.push(o)}
  for(const o of opts){const n=chatUnread.get(o.value)||0;if(n)o.textContent+=' ('+n+' new)'}
@@ -65,23 +298,75 @@ function renderChat(forceBottom=false){
    row=el('div',undefined,'chat-message'+(m.own?' own':''));row.chatMessage=m;
    const bubble=el('div',undefined,'chat-bubble');
    row.chatMeta=el('div',undefined,'chat-meta');
-   bubble.append(el('div',m.own?'You':m.name,'chat-sender'),el('div',m.text,'chat-text'),row.chatMeta);row.append(bubble);box.append(row);
+   if(chatTarget==='all')bubble.append(el('div',m.own?'You':m.name,'chat-sender'));
+   bubble.append(el('div',m.text,'chat-text'));
+   if(m.attachment){row.attachmentStatus=el('small',undefined,'chat-attachment-status');row.attachmentActions=el('div',undefined,'chat-attachment-actions');bubble.append(row.attachmentStatus,row.attachmentActions)}
+   bubble.append(row.chatMeta);row.append(bubble);box.append(row);
   }
   const time=new Date(m.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-  const status=m.own?(m.acked.size===m.recipients.length?' · Delivered ✓':m.failed?' · Not delivered to all':' · '+m.acked.size+'/'+m.recipients.length+' delivered'):'';
+  const status=m.own&&!m.attachment?(m.acked.size===m.recipients.length?' · Delivered ✓':m.failed?' · Not delivered to all':' · '+m.acked.size+'/'+m.recipients.length+' delivered'):'';
+  if(m.attachment)syncChatAttachment(row,m.attachment);
   setText(row.chatMeta,time+status)
  }
  if(forceBottom||atBottom)box.scrollTop=box.scrollHeight;
 }
+function syncChatAttachment(row,x){
+ setText(row.attachmentStatus,x.status.textContent);
+ // Only reconstruct controls when actual action nodes change. This keeps
+ // chat focus stable during progress updates and delegates to the same
+ // transfer actions rather than creating a second transfer.
+ const actions=[...x.actions.children],prev=row.attachmentOriginalActions;
+ if(prev&&actions.length===prev.length&&actions.every((a,i)=>a===prev[i]))return;
+ row.attachmentOriginalActions=actions;
+ row.attachmentActions.replaceChildren(...actions.filter(a=>['BUTTON','A'].includes(a.tagName)).map(a=>{
+   if(a.tagName==='A'){const link=el('a',a.textContent);link.href=a.href;if(a.download)link.download=a.download;return link}
+   const proxy=button(a.textContent,()=>a.click(),a.className||'secondary');proxy.disabled=a.disabled;return proxy
+ }))
+}
+function addChatAttachment(x,p,target,filename,own){
+ const m={id:x.id||randomId(),target,text:'📎 '+filename,name:p.name,own,time:Date.now(),attachment:x};
+ const observer=new MutationObserver(()=>{if(chatVisible()&&chatTarget===target)renderChat()});
+ observer.observe(x.card,{childList:true,subtree:true,characterData:true});
+ m.dispose=()=>observer.disconnect();addChat(m)
+}
 function openChat(){if(!me)return;$('chat-screen').hidden=false;document.body.classList.add('chat-open');chatUnread.delete(chatTarget);refreshChatTargets();renderChat(true);if(!IS_MOBILE)$('chat-input').focus()}
-function closeChat(){if(!chatVisible())return;$('chat-screen').hidden=true;document.body.classList.remove('chat-open');$('chat-open').focus()}
-function resetChat(){closeChat();chatHistory.length=0;chatUnread.clear();chatTyping.clear();chatTarget='all';chatSending=false;typingAt=0;$('chat-input').value='';$('chat-messages').replaceChildren();refreshChatTargets()}
-function addChat(m){chatHistory.push(m);if(chatHistory.length>CHAT_MAX)chatHistory.shift();if(chatVisible()&&chatTarget===m.target){renderChat(true)}else if(!m.own){chatUnread.set(m.target,(chatUnread.get(m.target)||0)+1);refreshChatTargets()}}
+function closeChat(resetMode=true){if(!chatVisible())return;$('chat-screen').hidden=true;document.body.classList.remove('chat-open');if(resetMode&&uiPrefs.mode==='chat')changeMode('normal',false);$('chat-open').focus()}
+function resetChat(){closeChat(false);for(const m of chatHistory)m.dispose?.();chatHistory.length=0;chatUnread.clear();chatTyping.clear();chatTarget='all';chatSelectionExplicit=false;chatExplicitPeers.clear();clearChatDraft();chatSending=false;chatFilesBusy=false;typingAt=0;$('chat-input').value='';$('chat-input').style.height='42px';$('chat-messages').replaceChildren();refreshChatTargets()}
+function addChat(m){chatHistory.push(m);if(chatHistory.length>CHAT_MAX)chatHistory.shift()?.dispose?.();if(chatVisible()&&chatTarget===m.target){renderChat(m.own||false)}else if(!m.own){chatUnread.set(m.target,(chatUnread.get(m.target)||0)+1);refreshChatTargets()}}
+function renderChatDraft(){
+ $('chat-file-draft').hidden=!chatDraft;
+ $('chat-file-draft-list').textContent=chatDraft?chatDraft.chosen.map(f=>f.name+' · '+bytes(f.size)).join(' | '):'';
+ $('chat-file-draft-targets').textContent=chatDraft?'To '+chatDraft.targets.map(p=>p.name).join(', '):'';
+ $('chat-file-draft-send').disabled=chatFilesBusy;
+}
+function clearChatDraft(){chatDraft=null;renderChatDraft();chatStatus()}
+function chooseChatFiles(chosen){
+ if(!chosen.length||chatFilesBusy)return;
+ const targets=chatTargets(),target=chatTarget;
+ if(!targets.length)return;
+ if(targets.some(p=>!p.chatFiles)){notice('Every recipient must update DropBridge for chat attachments. Use normal Send for older clients.');return}
+ const snapshot={chosen:chosen.slice(0,20),targets:targets.slice(),target};
+ if(uiPrefs.autoSend&&(targets.length===1||(chatSelectionExplicit&&targets.length===chatExplicitPeers.size&&targets.every(p=>chatExplicitPeers.has(p.id))))){clearChatDraft();sendChatFiles(snapshot.chosen,snapshot.targets,snapshot.target)}
+ else{chatDraft=snapshot;renderChatDraft();chatStatus()}
+}
+function commitChatDraft(){
+ const draft=chatDraft;if(!draft||chatFilesBusy)return;
+ if(draft.target!==chatTarget||draft.targets.some(p=>peers.get(p.id)!==p||!p.key)){clearChatDraft();notice('Chat recipients changed. Attach the files again.');return}
+ clearChatDraft();sendChatFiles(draft.chosen,draft.targets,draft.target)
+}
+async function sendChatFiles(chosen,targets=chatTargets(),target=chatTarget){
+ const g=generation;
+ if(chatFilesBusy||!chosen.length||!targets.length)return;
+ if(targets.some(p=>!p.chatFiles)){notice('Every recipient must update DropBridge for chat attachment approval. Use normal Send for older clients.');return}
+ chatFilesBusy=true;chatStatus();
+ try{await Promise.all(targets.map(async p=>{for(const f of chosen.slice(0,20)){if(g!==generation||peers.get(p.id)!==p)break;await offerFile(p,f,target==='all'?'all':'direct').catch(e=>notice(e.message))}}))}
+ finally{if(g===generation){chatFilesBusy=false;chatStatus()}}
+}
 async function chatPacket(p,m){try{return await packet(p,m)}catch(e){if(!p.key||peers.get(p.id)!==p)throw e;return packet(p,m,'relay')}}
 async function sendChat(){
  const text=$('chat-input').value.trim(),targets=chatTargets();if(chatSending||!text||!targets.length)return;
  const g=generation,target=chatTarget,id=randomId(),m={id,target,text,own:true,time:Date.now(),recipients:targets.map(p=>p.id),acked:new Set(),failed:false};
- chatSending=true;$('chat-input').value='';addChat(m);chatStatus();
+ chatSending=true;$('chat-input').value='';$('chat-input').style.height='42px';addChat(m);chatStatus();
  await Promise.all(targets.map(p=>chatPacket(p,{t:'chat',id,text,scope:target==='all'?'all':'direct'}).catch(()=>{m.failed=true})));
  if(g!==generation)return;chatSending=false;chatStatus();renderChat(true);
  setTimeout(()=>{if(g===generation&&m.acked.size<m.recipients.length){m.failed=true;if(chatVisible())renderChat()}},20000)
@@ -129,7 +414,11 @@ async function inspectNetwork(p){
  p.network=n;if(old.kind!==n.kind||old.label!==n.label)renderPeers();else updateRoomMode();
 }
 function routeLabel(p,route){if(route==='relay')return isNative&&config.lanMode?'LAN relay':'Server relay';const n=networkOf(p);return n.kind==='local'?'Local direct':n.kind==='relay'?'TURN relay':n.kind==='direct'?'Online direct':'Direct (route unverified)'}
-function name(){return $('device').value.trim().slice(0,32)||(/Android|iPhone/i.test(navigator.userAgent)?'My phone':'My computer')}
+function name(){
+ const ua=navigator.userAgent;
+ const fallback=/Android/i.test(ua)?'Android phone':/iPhone/i.test(ua)?'iPhone':/iPad/i.test(ua)?'iPad':/Windows/i.test(ua)?'Windows computer':/Macintosh/i.test(ua)?'Mac computer':/Linux/i.test(ua)?'Linux computer':'My device';
+ return $('device').value.trim().slice(0,32)||fallback;
+}
 function saveDeviceName(){
  const value=name();if(isNative)return nativeCall('name-set',{name:value}).catch(()=>{});
  else try{localStorage.setItem('dropbridge-device-name',value)}catch{}
@@ -182,13 +471,29 @@ async function finishShortGuest(){
  $('pair-confirm').replaceChildren(el('h2','Verified'),el('p','Waiting for host approval…'));
 }
 async function handleShortRequest(d){
- const g=generation;$('short-pair-details').hidden=true;clearTimeout(shortExpiry);$('short-pair-info').textContent='Short code used. Compare the verification number below.';const ctx={id:d.id,name:d.name,pub:d.pub,local:await makeIdentity()};
+ const g=generation;if(!d.nearby){$('short-pair-details').hidden=true;clearTimeout(shortExpiry);$('short-pair-info').textContent='Short code used. Compare the verification number below.'}const ctx={id:d.id,name:d.name,pub:d.pub,nearby:d.nearby===true,local:await makeIdentity()};
  const derived=await shortPairKey(ctx.local,d.pub,room,me,d.id,ctx.local.pub,d.pub);
  if(g!==generation)return;Object.assign(ctx,derived);shortHosts.set(d.id,ctx);
  requests.set(d.id,d.name);renderRequests();send('short-key',d.id,{pub:ctx.local.pub});
 }
-async function approveShort(ctx,remember=false){
- if(ctx.sent)return;ctx.remember=remember;ctx.sent=true;ctx.nonce=randomId();renderRequests();
+function denyTrusted(id){
+ try{send('deny',id)}catch{}
+ requests.delete(id);shortHosts.delete(id);pendingTrust.delete(id);renderRequests()
+}
+async function handleTrustedRequest(d){
+ const g=generation;
+ try{
+  const record=(await loadPairs()).find(x=>x.role==='guest'&&pairAtBase(x)&&x.handle===d.handle&&x.pub===d.devicePub);
+  if(g!==generation)return;
+  if(!shareHostIdentity||!record||forgottenFileTrust.has(record.id)){denyTrusted(d.id);return}
+  const ctx={id:d.id,name:d.name,pub:d.pub,local:await makeIdentity(),trustedRecord:record};
+  const derived=await shortPairKey(ctx.local,d.pub,room,me,d.id,ctx.local.pub,d.pub);
+  if(g!==generation)return;
+  Object.assign(ctx,derived);shortHosts.set(d.id,ctx);requests.set(d.id,d.name);renderRequests();await startTrustCheck(d)
+ }catch{if(g===generation)denyTrusted(d.id)}
+}
+async function approveShort(ctx,remember=false,manual=false){
+ if(ctx.sent)return;if(manual){explicitSelection.add(ctx.id);bindExternalPeer(ctx.id)}ctx.remember=remember;ctx.sent=true;ctx.nonce=randomId();renderRequests();
  try{const wrapped=await pack(ctx.key,room,me,ctx.id,{secret,nonce:ctx.nonce});if(shortHosts.get(ctx.id)!==ctx)return;send('short-key',ctx.id,{wrapped})}
  catch(e){ctx.sent=false;renderRequests();notice('Could not approve short connection.')}
 }
@@ -197,14 +502,23 @@ async function handleShortKey(d){
   const ctx=shortHosts.get(d.from);if(!ctx?.sent||typeof d.payload?.ready!=='string')return;
   try{const ready=await unpack(ctx.key,room,ctx.id,me,d.payload.ready);if(ready.nonce!==ctx.nonce||shortHosts.get(ctx.id)!==ctx)return;
     const trust=pendingTrust.get(ctx.id);
-    if(ctx.remember&&trust?.verified){try{await nativeCall('device-remember',{pub:trust.pub,challenge:trust.challenge,signature:trust.signature,name:trust.name});forgottenFileTrust.delete(trust.id);pausedFileTrust.delete(trust.id);await renderTrustList()}catch{notice('Device approval succeeded, but remembering failed.')}}
+    if(ctx.remember&&trust?.verified){try{if(isNative)await nativeCall('device-remember',{pub:trust.pub,challenge:trust.challenge,signature:trust.signature,name:trust.name});else browserRememberFileDevice(trust.id,trust.name);forgottenFileTrust.delete(trust.id);pausedFileTrust.delete(trust.id);await renderTrustList()}catch{notice('Device approval succeeded, but remembering failed.')}}
     if(shortHosts.get(ctx.id)!==ctx)return;
-    send('approve',ctx.id);shortHosts.delete(ctx.id);pendingTrust.delete(ctx.id);requests.delete(ctx.id);renderRequests();requestShortCode()}catch{notice('Short pairing verification failed. Decline and try again.')}
+    if(ctx.trustedRecord){const record=await lookupPair(ctx.trustedRecord.id,'guest');if(shortHosts.get(ctx.id)!==ctx)return;if(!record||record.handle!==ctx.trustedRecord.handle||record.pub!==ctx.trustedRecord.pub||forgottenFileTrust.has(record.id)){denyTrusted(ctx.id);return}}
+    send('approve',ctx.id);shortHosts.delete(ctx.id);pendingTrust.delete(ctx.id);requests.delete(ctx.id);renderRequests();if(!ctx.trustedRecord&&!ctx.nearby)requestShortCode()}catch{notice('Short pairing verification failed. Decline and try again.')}
  }else if(shortGuest){
   const g=shortGuest;if(d.from!==g.host)return;
   if(typeof d.payload?.pub==='string'&&!g.key){
+   if(g.trustedRecord){
+    const c=d.payload.challenge,record=g.trustedRecord;
+    if(d.payload.hostPub!==record.pub||!c||c.room!==g.room||c.guest!==g.id||c.host!==g.host||c.pair!==d.payload.pub||!validId(c.nonce)){clearRoom();notice('Remembered host identity did not match.');return}
+    const checked=await verifyDevice(record.pub,c,d.payload.signature);
+    if(g!==shortGuest)return;
+    if(!checked.valid||checked.id!==record.id){clearRoom();notice('Remembered host signature did not match.');return}
+    g.confirmed=true;
+   }
    const derived=await shortPairKey(g.local,d.payload.pub,g.room,g.host,g.id,d.payload.pub,g.local.pub);
-   if(g!==shortGuest)return;Object.assign(g,derived);renderGuestVerification()
+   if(g!==shortGuest)return;Object.assign(g,derived);if(g.trustedRecord){$('waiting-title').textContent='Remembered host verified';$('waiting-detail').textContent='Confirming private session…'}else renderGuestVerification()
   }else if(typeof d.payload?.wrapped==='string'&&g.key){g.wrapped=d.payload.wrapped;await finishShortGuest()}
  }
 }
@@ -214,7 +528,107 @@ async function getDeviceIdentity(){
  return {...info,sign:async challenge=>(await nativeCall('device-sign',{challenge})).signature};
 }
 function validPub(pub){return typeof pub==='string'&&/^[A-Za-z0-9_-]{87}$/.test(pub)}
+async function loadPairs(){return isNative?(await nativeCall('device-pairs')).pairs:browserPairTrust()}
+async function savePair(proof,name,handle,role,base=nativeBase){
+ if(!proof||!validHandle(handle))throw Error('Device pair proof missing');
+ if(isNative)return nativeCall('device-pair-remember',{pub:proof.pub,challenge:proof.challenge,signature:proof.signature,name,handle,role,base});
+ return browserRememberPair(proof.pub,proof.challenge,proof.signature,name,handle,role,base)
+}
+function pairAtBase(pair){return pair.base===nativeBase}
+async function lookupPair(id,role){return (await loadPairs()).find(d=>d.id===id&&d.role===role&&pairAtBase(d))}
+async function registerPairs(){
+ if(!host||!me||ws?.readyState!==WebSocket.OPEN)return;
+ const g=generation,epoch=++trustedRegisterEpoch;
+ const pairs=shareHostIdentity?(await loadPairs()).filter(d=>d.role==='guest'&&pairAtBase(d)&&!forgottenFileTrust.has(d.id)&&validHandle(d.handle)&&validPub(d.pub)).slice(0,100).map(d=>({id:d.id,handle:d.handle,guestPub:d.pub})):[];
+ if(g===generation&&epoch===trustedRegisterEpoch&&host&&me){registeredPairs=pairs;send('trusted-register',undefined,{pairs:pairs.map(({handle,guestPub})=>({handle,guestPub}))})}
+}
+function scheduleRegisterPairs(){clearTimeout(trustedRegisterTimer);trustedRegisterTimer=setTimeout(()=>registerPairs().catch(()=>{}),250)}
+function randomHandle(){return Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('')}
+async function guestPairGrant(p,handle){
+ if(host||!p.host||!joinIdentity||!validHandle(handle)||peers.get(p.id)!==p)return;
+ const proof=p.verifiedFileIdentity;
+ if(!proof){p.pendingPairHandle=handle;return}
+ p.pendingPairHandle=null;if(forgottenFileTrust.has(proof.id))return;
+ const g=generation;
+ await savePair(proof,p.name,handle,'host');
+ if(g!==generation||peers.get(p.id)!==p)return;
+ p.rememberedId=proof.id;p.autoAccept=!pausedFileTrust.has(proof.id);renderPeers();await renderTrustList();
+ notice('Host remembered. Next time choose '+p.name+' and enter its current PIN.')
+}
+async function grantPair(p){
+ const proof=p.verifiedFileIdentity;
+ if(!host||!shareHostIdentity||!proof||p.rememberedId!==proof.id||forgottenFileTrust.has(proof.id)||peers.get(p.id)!==p||p.pairGrantBusy)return;
+ const g=generation;p.pairGrantBusy=true;
+ try{
+  let record=await lookupPair(proof.id,'guest');
+  if(g!==generation||peers.get(p.id)!==p||forgottenFileTrust.has(proof.id))return;
+  if(!record)record=await savePair(proof,p.name,randomHandle(),'guest');
+  if(g!==generation||peers.get(p.id)!==p||forgottenFileTrust.has(proof.id))return;
+  if(record.pub!==proof.pub)throw Error('Remembered key changed');
+  await registerPairs();
+  await packet(p,{t:'trusted-pair',id:randomId(),handle:record.handle},'relay')
+ }finally{p.pairGrantBusy=false}
+}
+async function chooseTrustedHost(record){
+ if(!$('room').hidden||!$('waiting').hidden)return;
+ if(!record||record.role!=='host'||!validHandle(record.handle)||!validPub(record.pub))return;
+ if(!pairAtBase(record)){
+  if(!isNative){notice('This host was remembered on another network. Open the correct DropBridge server or scan a new invitation.');return}
+  try{
+   const u=new URL(record.base),online=u.origin===PUBLIC_BASE;
+   if(u.origin!==record.base||(!online&&(u.protocol!=='http:'||u.port!=='8766')))throw Error('Invalid remembered network');
+   await pairPrefsPending;await saveDeviceName();await nativeCall('mode-set',{mode:online?'online':'join',address:online?null:u.hostname});
+   try{sessionStorage.setItem('dropbridge-selected-host',record.id)}catch{}
+   location.replace('/');return
+  }catch{notice('Could not reach the remembered network. Scan a current invitation.');return}
+ }
+ selectedTrustedHost=record;
+ $('trusted-host-selected').textContent=record.name;$('trusted-pin').value='';$('trusted-pin-form').hidden=false;$('invite-banner').hidden=true;$('trusted-pin').focus();
+}
+async function renderTrustedHosts(){
+ const panel=$('trusted-host-panel'),list=$('trusted-host-list');if(!panel||!list)return;
+ try{
+  const pairs=(await loadPairs()).filter(d=>d.role==='host');list.replaceChildren();panel.hidden=!pairs.length;
+  for(const d of pairs){
+   const row=el('div',undefined,'file-row');
+   const choose=button(d.name+' · Join with PIN',()=>chooseTrustedHost(d),'secondary');
+   row.append(choose,button('Forget',()=>forgetDevice(d.id).catch(()=>notice('Could not forget host.')),'linkbtn'));list.append(row);
+  }
+  if(selectedTrustedHost&&!pairs.some(d=>d.id===selectedTrustedHost.id&&d.base===selectedTrustedHost.base&&d.handle===selectedTrustedHost.handle)){selectedTrustedHost=null;$('trusted-pin-form').hidden=true}
+  try{const id=sessionStorage.getItem('dropbridge-selected-host');if(id){sessionStorage.removeItem('dropbridge-selected-host');const record=pairs.find(d=>d.id===id&&pairAtBase(d));if(record)chooseTrustedHost(record)}}catch{}
+ }catch{panel.hidden=true}
+}
+async function startTrustedJoin(){
+ if(!$('room').hidden||!$('waiting').hidden)return;
+ const record=selectedTrustedHost,pin=$('trusted-pin').value.trim();
+ if(!record||!/^\d{4}$/.test(pin)){notice('Enter the Trusted device PIN shown by the remembered host.');return}
+ if(!isSecureContext||!crypto.subtle){notice('Use the Windows or Android app for offline LAN.');return}
+ const current=await lookupPair(record.id,'host').catch(()=>null);
+ if(!$('room').hidden||!$('waiting').hidden)return;
+ if(!current||current.handle!==record.handle||current.pub!==record.pub){notice('This remembered host is no longer trusted. Use a new invitation.');return}
+ clearRoom();const g=generation;
+ try{
+  await Promise.race([configReady,sleep(3000)]);if(g!==generation)return;
+  const local=await makeIdentity(),device=await getDeviceIdentity();
+  if(g!==generation)return;
+  joinIdentity=device;shortGuest={local,trustedRecord:current};
+  $('setup').hidden=true;$('waiting').hidden=false;state('Verifying remembered host…');$('waiting-title').textContent='Joining '+current.name+'…';$('waiting-detail').textContent='Checking the remembered identities and current PIN.';
+  attachSocket(g,{t:'join-trusted',v:4,handle:current.handle,pin,pub:local.pub,name:name(),resume:true},()=>{
+   if(resumeSession&&suspendForResume())return;
+   const last=!$('notice').hidden?$('notice').textContent:'';
+   clearRoom();if(!last)notice('Could not reconnect to the remembered host. Try its current PIN or use a new invitation.')
+  },()=>notice('Could not connect to the remembered host.'));
+ }catch(e){if(g===generation){clearRoom();notice(e.message)}}
+}
+async function answerTrustedPreflight(d){
+ const g=shortGuest,c=d.challenge,device=joinIdentity,epoch=generation;
+ if(!g?.trustedRecord||!device||!c||c.room!==g.trustedRecord.handle||!peerIdValid(c.guest)||!peerIdValid(c.host)||c.guest===c.host||!validId(c.nonce)||c.pair!==g.local.pub){clearRoom();notice('Invalid remembered-host challenge.');return}
+ const signature=await device.sign(c);
+ if(epoch===generation&&g===shortGuest&&ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify({t:'trusted-auth',signature}))
+}
+
 async function renderTrustList(){
+ renderTrustedHosts().catch(()=>{});
  try{
   const devices=isNative?(await nativeCall('device-list')).devices:browserFileTrust();
   if(!isNative&&$('native-room-trust'))$('native-room-trust').hidden=!devices.length;
@@ -229,12 +643,12 @@ async function renderTrustList(){
   }
  }catch{}
 }
-function approveRequest(id){
- if(!requests.has(id))return;
+function approveRequest(id,manual=false){
+ if(!requests.has(id))return;if(manual){explicitSelection.add(id);bindExternalPeer(id)}
  send('approve',id);requests.delete(id);pendingTrust.delete(id);renderRequests();
 }
 async function startTrustCheck(d){
- if(!isNative||!validPub(d.devicePub))return;
+ if(!validPub(d.devicePub))return;
  const challenge={room,host:me,guest:d.id,nonce:randomId(),...(d.short?{pair:d.pub}:{})};
  pendingTrust.set(d.id,{pub:d.devicePub,challenge,name:d.name});
  renderRequests();send('trust-challenge',d.id,challenge);
@@ -250,12 +664,22 @@ async function onTrustProof(d){
  const ctx=pendingTrust.get(d.from),proof=d.payload,g=generation;
  if(!ctx||!requests.has(d.from)||!proof?.challenge||Object.keys(ctx.challenge).some(k=>ctx.challenge[k]!==proof.challenge[k]))return;
  try{
-  const result=await nativeCall('device-check',{pub:ctx.pub,challenge:ctx.challenge,signature:proof.signature});
+  const result=isNative?await nativeCall('device-check',{pub:ctx.pub,challenge:ctx.challenge,signature:proof.signature}):await verifyDevice(ctx.pub,ctx.challenge,proof.signature);
   if(g!==generation||pendingTrust.get(d.from)!==ctx||!requests.has(d.from))return;
-  if(!result.valid){ctx.invalid=true;renderRequests();return}
+  if(!result.valid){if(shortHosts.get(d.from)?.trustedRecord)denyTrusted(d.from);else{ctx.invalid=true;renderRequests()}return}
   ctx.verified=true;ctx.signature=proof.signature;ctx.id=result.id;ctx.trusted=result.trusted;
-  if(result.trusted&&allowRememberedAuto){
-   const short=shortHosts.get(d.from);
+  const short=shortHosts.get(d.from);
+  if(short?.trustedRecord){
+   const record=await lookupPair(result.id,'guest');
+   if(g!==generation||pendingTrust.get(d.from)!==ctx||shortHosts.get(d.from)!==short)return;
+   if(!result.valid||!result.trusted||!shareHostIdentity||!record||record.handle!==short.trustedRecord.handle||record.pub!==ctx.pub||ctx.challenge.pair!==short.pub||forgottenFileTrust.has(result.id)){denyTrusted(d.from);return}
+   const hostIdentity=await getDeviceIdentity(),challenge={room,guest:d.from,host:me,nonce:randomId(),pair:short.local.pub};
+   const signature=await hostIdentity.sign(challenge);
+   if(g!==generation||shortHosts.get(d.from)!==short||forgottenFileTrust.has(result.id))return;
+   send('short-key',d.from,{pub:short.local.pub,hostPub:hostIdentity.pub,challenge,signature});
+   short.trustedVerified=true;if(allowRememberedAuto&&!externalFlow){await approveShort(short);notice('Remembered device verified: '+ctx.name)}else renderRequests();return
+  }
+  if(result.trusted&&allowRememberedAuto&&!externalFlow){
    if(short){
     // The verified device signature includes the exact guest ephemeral key.
     // Therefore the wrapped invitation is encrypted only to the remembered
@@ -264,15 +688,15 @@ async function onTrustProof(d){
     await approveShort(short);renderRequests();notice('Remembered device verified. Guest must still match the pairing number.');
    }else{approveRequest(d.from);notice('Remembered device connected: '+ctx.name)}
   }else renderRequests();
- }catch{ctx.invalid=true;renderRequests()}
+ }catch{if(shortHosts.get(d.from)?.trustedRecord)denyTrusted(d.from);else{ctx.invalid=true;renderRequests()}}
 }
 async function rememberAndApprove(id){
  const ctx=pendingTrust.get(id),g=generation;
  if(!ctx?.verified||!requests.has(id))return;
  try{
-  await nativeCall('device-remember',{pub:ctx.pub,challenge:ctx.challenge,signature:ctx.signature,name:ctx.name});
+  if(isNative)await nativeCall('device-remember',{pub:ctx.pub,challenge:ctx.challenge,signature:ctx.signature,name:ctx.name});else browserRememberFileDevice(ctx.id,ctx.name);
   forgottenFileTrust.delete(ctx.id);pausedFileTrust.delete(ctx.id);
-  if(g===generation&&pendingTrust.get(id)===ctx){approveRequest(id);await renderTrustList();notice('Device remembered. Verified joins and file acceptance can be automatic; revoke anytime.')}
+  if(g===generation&&pendingTrust.get(id)===ctx){approveRequest(id,true);await renderTrustList();notice('Device remembered. Verified joins and file acceptance can be automatic; revoke anytime.')}
  }catch{notice('Could not remember device. You can approve it once.')}
 }
 // A remembered join alone does not grant automatic file acceptance. Bind
@@ -301,15 +725,17 @@ async function verifyFileTrust(p,m){
  const result=isNative?await nativeCall('device-check',{pub:m.pub,challenge:c,signature:m.signature}):await verifyDevice(m.pub,c,m.signature);
  if(g!==generation||peers.get(p.id)!==p||p.remotePub!==c.pair||!result.valid)return;
  p.verifiedFileIdentity={id:result.id,pub:m.pub,challenge:c,signature:m.signature};
+ if(!host&&p.pendingPairHandle)await guestPairGrant(p,p.pendingPairHandle).catch(()=>{});
  if(result.trusted&&!forgottenFileTrust.has(result.id)){p.rememberedId=result.id;p.autoAccept=!pausedFileTrust.has(result.id)}
  renderPeers();
- if(p.rememberedId&&p.autoAccept){
+ if(host&&p.rememberedId)grantPair(p).catch(()=>{});
+ if(p.rememberedId&&p.autoAccept&&uiPrefs.autoFiles&&uiPrefs.mode!=='clipboard'){
   // A received offer may precede completion of the identity check. Do not
   // auto-accept anything already declined/accepted, oversized or needing a
   // user-selected disk path.
   for(const x of incoming.values()){
-   if(peers.get(p.id)!==p||!p.autoAccept)break;
-   if(x.peer===p.id&&!x.accepted&&!x.accepting&&!x.done&&receivedBytes+x.size<=MAX_MEMORY){
+   if(peers.get(p.id)!==p||!p.autoAccept||!uiPrefs.autoFiles||uiPrefs.mode==='clipboard')break;
+   if(x.peer===p.id&&!x.chatFile&&!x.directShare&&!x.accepted&&!x.accepting&&!x.done&&receivedBytes+x.size<=MAX_MEMORY){
     x.set('Automatically accepted from remembered device');await acceptFile(p,x,false,false);
    }
   }
@@ -321,18 +747,28 @@ async function rememberFilePeer(p){
  if(isNative){await nativeCall('device-remember',{pub:proof.pub,challenge:proof.challenge,signature:proof.signature,name:p.name})}
  else browserRememberFileDevice(proof.id,p.name);
  if(g!==generation||peers.get(p.id)!==p)return;
- p.rememberedId=proof.id;forgottenFileTrust.delete(proof.id);allowPeerFiles(p);await renderTrustList();
+ p.rememberedId=proof.id;forgottenFileTrust.delete(proof.id);allowPeerFiles(p);await renderTrustList();if(host)await grantPair(p).catch(()=>{});
 }
 function pausePeerFiles(p){
  p.autoAccept=false;if(p.rememberedId)pausedFileTrust.add(p.rememberedId);
  renderPeers();notice('Auto-accept turned off for '+p.name+' in this room')
 }
 function allowPeerFiles(p){
+ if(!uiPrefs.autoFiles){notice('Enable Auto accept file transfer in Settings first.');return}
  if(p.rememberedId)pausedFileTrust.delete(p.rememberedId);
  p.autoAccept=true;renderPeers();notice('Automatically accepting files from '+p.name+' while memory is available.')
 }
 async function forgetDevice(id){
- if(isNative)await nativeCall('device-revoke',{id});else browserForgetFileDevice(id);pausedFileTrust.add(id);forgottenFileTrust.add(id);
+ pausedFileTrust.add(id);forgottenFileTrust.add(id);trustedRegisterEpoch++;
+ // Forgetting the current host must not silently re-grant trust after a
+ // same-tab reload/resume using the earlier room consent.
+ if(!host&&[...peers.values()].some(p=>p.host&&(p.rememberedId===id||p.verifiedFileIdentity?.id===id))){
+  joinIdentity=null;
+  if(resumeSession){resumeSession.remember=false;try{sessionStorage.setItem(RESUME_STORAGE,JSON.stringify(resumeSession))}catch{}}
+ }
+
+ if(host&&me&&ws?.readyState===WebSocket.OPEN){registeredPairs=registeredPairs.filter(p=>p.id!==id);send('trusted-register',undefined,{pairs:registeredPairs.map(({handle,guestPub})=>({handle,guestPub}))})}
+ if(isNative)await nativeCall('device-pair-forget',{id});else await browserForgetPair(id);await registerPairs().catch(()=>{});
  for(const p of peers.values())if(p.rememberedId===id){p.rememberedId=null;p.autoAccept=false}
  renderPeers();await renderTrustList();notice(isNative?'Device forgotten. Future automatic file acceptance and remembered joins are disabled.':'Device forgotten. Future automatic file acceptance is disabled.')
 }
@@ -340,9 +776,9 @@ function inviteLink(){return nativeBase+'/#join='+secret}
 function invitation(value){const s=value.trim();if(/^[A-Za-z0-9_-]{22}$/.test(s))return s;try{const u=new URL(s);if(u.origin===nativeBase&&u.hash.startsWith('#join='))return u.hash.slice(6)}catch{}throw Error('Paste the complete invitation code or this website’s invite link.')}
 function renderInvite(){const q=$('qr');q.replaceChildren();
  if(nativeMode==='host'||nativeMode==='join'){
-  q.hidden=true;$('copy-invite').textContent='Copy Windows LAN invite';$('invite-instructions').textContent='Offline Windows LAN: on the other PC choose Join offline LAN, enter '+new URL(nativeBase).hostname+', then use the room code/PIN below. For phone browser pairing, leave this room and choose Online or Auto.';return
- }
- q.hidden=false;$('copy-invite').textContent='Copy invite link';$('invite-instructions').textContent='Scan with your phone camera, open the website, then tap Join. If the free server is waking, wait for the page to load.';
+  q.hidden=false;$('copy-invite').textContent='Copy offline LAN invite';$('invite-instructions').textContent='Scan this QR with the DropBridge Android app, or on another Windows PC choose Join offline LAN and enter '+new URL(nativeBase).hostname+'. Ordinary phone browsers need secure online mode.';
+ }else{
+ q.hidden=false;$('copy-invite').textContent='Copy invite link';$('invite-instructions').textContent='Scan with the DropBridge app or your phone camera, open the invitation, then tap Join.';}
 if(typeof qrcode!=='function'){q.textContent='QR unavailable — copy invite';return}const qr=qrcode(0,'M');qr.addData(inviteLink());qr.make();const img=el('img');img.src=qr.createDataURL(4,4);img.alt='Scan this private invitation';q.append(img)}
 function socketURL(){return (location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws'+(isNative?'?native='+encodeURIComponent(nativeToken):'')}
 function persistResume(d){
@@ -366,15 +802,19 @@ function cancelReservedSession(record){
  }catch{}
 }
 function clearRoom(revoke=true){
+ startNearbyVisible=false; if(isNative&&host&&nativeMode==='host')nativeCall('nearby-visible',{visible:false}).catch(()=>{});
+ $('nearby-visible').checked=false;$('nearby-visible-row').hidden=true;$('nearby-visible-status').hidden=true;
  if(rejoining&&revoke!==false)cancelReservedSession(resumeSession);
- forgetResume();awayGuests=[];
+ forgetResume();awayGuests=[];registeredPairs=[];trustedRegisterEpoch++;
+ if($('trusted-room-pin-panel')){$('trusted-room-pin-panel').hidden=true;$('trusted-room-pin').textContent=''}clearTimeout(trustedRegisterTimer);trustedRegisterTimer=null;
+ if($('trusted-pin'))$('trusted-pin').value='';
  $('invite-banner').hidden=true;
  generation++; if(isNative)resetNativeSync(); for(const p of peers.values())closeRTC(p)
  for(const x of outgoing.values()){x.cancelled=true;x.wake?.(false);x.resumeWake?.(null)}for(const x of incoming.values())finishIncoming(x,'Room ended');for(const u of urls)URL.revokeObjectURL(u);
- peers.clear();selection.clear();requests.clear();pendingTrust.clear();pausedFileTrust.clear();forgottenFileTrust.clear();joinIdentity=null;pendingGuestId=null;$('waiting-device-id').textContent='';incoming.clear();outgoing.clear();urls.clear();seen.clear();completedIncoming.clear();receivedBytes=0;files=[];
- secret=room=me=identity=material=localProof=null;host=false;textSending=false;filesSending=false;$('file-batch-status').hidden=true;resetChat();resetShort();
+ peers.clear();selection.clear();explicitSelection.clear();cancelExternalFlow();requests.clear();pendingTrust.clear();pausedFileTrust.clear();forgottenFileTrust.clear();joinIdentity=null;pendingGuestId=null;$('waiting-device-id').textContent='';incoming.clear();outgoing.clear();urls.clear();seen.clear();completedIncoming.clear();receivedBytes=0;files=[];
+ secret=room=me=identity=material=localProof=null;host=false;textSending=false;filesSending=false;if($('settings-dialog').open)$('settings-dialog').close();$('file-batch-status').hidden=true;resetChat();resetShort();
  if(ws){ws.onclose=null;if(ws.readyState===WebSocket.OPEN)try{ws.send(JSON.stringify({t:'leave'}))}catch{}ws.close();ws=null}
- document.body.classList.remove('in-room');$('inbox-jump').hidden=true;$('room').hidden=true;$('waiting').hidden=true;$('setup').hidden=false;$('transfers').replaceChildren();$('empty').hidden=false;$('text').value='';$('selected-files').replaceChildren();$('files').value='';$('code').value='';$('qr').replaceChildren();$('phrase').textContent='';$('phrase').hidden=true;$('show-code').textContent='Show full invite code';state('Not connected')
+ document.body.classList.remove('in-room');$('inbox-jump').hidden=true;$('room').hidden=true;$('waiting').hidden=true;$('setup').hidden=false;$('transfers').replaceChildren();refreshBulkDownload();$('empty').hidden=false;$('text').value='';$('selected-files').replaceChildren();$('files').value='';$('code').value='';$('qr').replaceChildren();$('phrase').textContent='';$('phrase').hidden=true;$('show-code').textContent='Show full invite code';state('Not connected')
 }
 function attachSocket(g,first,onClose,onError){
  const socket=new WebSocket(socketURL());ws=socket;socket.binaryType='arraybuffer';wsQueue=Promise.resolve();
@@ -434,9 +874,9 @@ function suspendForResume(){
   x.cancelled=true;x.cancelReason='Connection interrupted; send again after reconnecting.';x.set(x.cancelReason);x.done=true;x.card.dataset.done='1';x.actions.replaceChildren();x.wake?.(false);x.resumeWake?.(null);
  }
  for(const x of incoming.values())finishIncoming(x,'Connection interrupted; ask sender to resend.');
- outgoing.clear();incoming.clear();completedIncoming.clear();peers.clear();selection.clear();requests.clear();pendingTrust.clear();awayGuests=[];
+ outgoing.clear();incoming.clear();completedIncoming.clear();peers.clear();selection.clear();explicitSelection.clear();cancelExternalFlow();requests.clear();pendingTrust.clear();awayGuests=[];
  for(const m of chatHistory)if(m.own&&m.acked.size<m.recipients.length)m.failed=true;
- chatSending=false;textSending=false;filesSending=false;$('file-batch-status').hidden=true;me=identity=localProof=null;
+ chatSending=false;chatFilesBusy=false;chatSelectionExplicit=false;chatExplicitPeers.clear();clearChatDraft();textSending=false;filesSending=false;$('file-batch-status').hidden=true;me=identity=localProof=null;
  renderRequests();renderPeers();if(chatVisible())renderChat();
  state('Reconnecting…');setText($('room-title'),'Reconnecting…');setText($('room-description'),'Returning to the approved room. Keep this tab open.');
  scheduleResume(0);return true;
@@ -473,11 +913,11 @@ async function restoreGuestSession(){
   const device=record.remember?await getDeviceIdentity().catch(()=>null):null;
   if(g!==generation)return;
   joinIdentity=device;
-  if(device)$('remember-join').checked=true;
   scheduleResume(0);
  }catch{if(g===generation)leaveResume('Unable to restore the room. Join again.')}
 }
-async function setup(create){
+async function setup(create,nearbyJoinTicket=null,directShareIds=null){
+ const advertiseOnWelcome=create&&startNearbyVisible;
  if(!isSecureContext||!crypto.subtle){notice('HTTPS is required for private pairing.');return}
  const oldCode=$('code').value;saveDeviceName();shareHostIdentity=create&&($('host-file-identity')?.checked??isNative);
  if(!create&&nativeMode){
@@ -487,20 +927,20 @@ async function setup(create){
     const online=u.origin===PUBLIC_BASE;
     if(online||u.protocol==='http:'&&u.port==='8766'&&!u.username&&!u.password){
      $('native-mode-reason').textContent='Switching to the invitation network…';
-     try{await saveDeviceName();await nativeCall('mode-set',{mode:online?'online':'join',address:online?null:u.hostname});location.replace('/'+u.hash);return}catch(e){notice(e.message);return}
+     try{await pairPrefsPending;await saveDeviceName();await nativeCall('mode-set',{mode:online?'online':'join',address:online?null:u.hostname});location.replace('/'+u.hash);return}catch(e){notice(e.message);return}
     }
    }
   }catch{}
  }
- const short=!create?shortCodeOf(oldCode):null,pin=$('pair-pin').value.trim(),rememberJoin=$('remember-join').checked;allowRememberedAuto=$('trust-auto').checked;if(short&&!/^\d{4}$/.test(pin)){$('pair-pin-row').hidden=false;$('pair-pin').focus();notice('Enter the 4-digit PIN from the host.');return}clearRoom();const g=generation;
+ const nearby=!!(!create&&isNative&&nativeMode==='join'&&nearbyTicket(nearbyJoinTicket));const short=!create&&!nearby?shortCodeOf(oldCode):null,pin=$('pair-pin').value.trim(),rememberJoin=$('remember-join').checked;allowRememberedAuto=isNative?$('trust-auto').checked:$('web-trust-auto').checked;if(short&&!/^\d{4}$/.test(pin)){$('pair-pin-row').hidden=false;$('pair-pin').focus();notice('Enter the 4-digit PIN from the host.');return}clearRoom();if(create&&directShareIds?.length){externalFlow={ids:directShareIds.slice(),peerId:null,awaitApproval:true};renderExternalFiles()}startNearbyVisible=advertiseOnWelcome;const g=generation;
  try{
-  await Promise.race([configReady,sleep(3000)]);if(g!==generation)return;if(short){shortGuest={local:await makeIdentity()}}else{secret=create?randomId():invitation(oldCode);room=await roomFromSecret(secret);material=await keyMaterial(secret);identity=await makeIdentity()}
+  await Promise.race([configReady,sleep(3000)]);if(g!==generation)return;if(short||nearby){shortGuest={local:await makeIdentity(),nearby}}else{secret=create?randomId():invitation(oldCode);room=await roomFromSecret(secret);material=await keyMaterial(secret);identity=await makeIdentity()}
   if(!create&&rememberJoin){
    try{const device=await getDeviceIdentity();if(g!==generation)return;joinIdentity=device;$('waiting-device-id').textContent='Your device ID: '+device.id.slice(0,12);$('waiting-device-id').title=device.id}catch{if(g===generation)notice('Device ID unavailable; ask host to approve once.')}
   }
   if(g!==generation)return;
   $('setup').hidden=true;$('waiting').hidden=false;state(create?'Creating room…':'Connecting…');$('waiting-title').textContent=create?'Creating room…':'Connecting to host…';$('waiting-detail').textContent=config.lanMode?'Connecting on your private network.':'The free online service may take a minute to wake. Keep this screen open.';
-  attachSocket(g,short?{t:'join-short',code:short,pin,pub:shortGuest.local.pub,name:name(),v:4,resume:true,...(joinIdentity?{devicePub:joinIdentity.pub}:{})}:{t:create?'create':'join',room,name:name(),v:4,...(!create?{resume:true}:{}),...(joinIdentity?{devicePub:joinIdentity.pub}:{})},()=>{
+  attachSocket(g,nearby?{t:'join-nearby',ticket:nearbyJoinTicket,pub:shortGuest.local.pub,name:name(),v:4,resume:true,...(joinIdentity?{devicePub:joinIdentity.pub}:{})}:short?{t:'join-short',code:short,pin,pub:shortGuest.local.pub,name:name(),v:4,resume:true,...(joinIdentity?{devicePub:joinIdentity.pub}:{})}:{t:create?'create':'join',room,name:name(),v:4,...(!create?{resume:true}:{}),...(joinIdentity?{devicePub:joinIdentity.pub}:{})},()=>{
    if(!create&&resumeSession&&suspendForResume())return;
    const retry=!create&&!me;const last=!$('notice').hidden?$('notice').textContent:'';clearRoom();if(retry){$('code').value=oldCode;if(validId(oldCode))$('invite-banner').hidden=false;else if(short){$('pair-pin-row').hidden=false;$('pair-pin').value=pin}}notice(last||'Room disconnected. Create or join again.')
   },()=>notice('Unable to connect to the server.'));
@@ -516,29 +956,31 @@ async function handleServer(d){
   if(!configLoaded){const g=generation;await loadConfig(4000);if(g!==generation||ws?.readyState!==WebSocket.OPEN)return}
   if(wasRejoining){rejoining=false;clearTimeout(resumeTimer);clearTimeout(resumeWatchdog);resumeTimer=resumeWatchdog=null}
   setText($('room-title'),'Private room');setText($('room-description'),'Send files, links and text between your devices');
-  me=d.id;host=d.host;if(shortGuest){if(!secret||!material||!identity){clearRoom();notice('Pairing was not verified.');return}shortGuest=null;$('pair-confirm').hidden=true;$('pair-confirm').replaceChildren()}$('setup').hidden=true;$('waiting').hidden=true;$('room').hidden=false;document.body.classList.add('in-room');$('inbox-jump').hidden=false;$('invite').hidden=!host;state('Private room',true);if(host){renderInvite();requestShortCode()}renderPeers();if(wasRejoining)notice('Reconnected to your approved room. Interrupted files must be sent again.');break;
+  me=d.id;host=d.host;if(shortGuest){if(!secret||!material||!identity){clearRoom();notice('Pairing was not verified.');return}shortGuest=null;$('pair-confirm').hidden=true;$('pair-confirm').replaceChildren()}$('setup').hidden=true;$('waiting').hidden=true;$('room').hidden=false;document.body.classList.add('in-room');$('inbox-jump').hidden=false;$('invite').hidden=!host;state('Private room',true);if(host){renderInvite();setQR(true);if(externalFlow?.awaitApproval)requestAnimationFrame(()=>{if(host&&me&&externalFlow?.awaitApproval&&!externalFlow.peerId){window.DropBridgeLayout?.show('devices');$('qr-toggle').scrollIntoView({block:'nearest',behavior:'instant'})}});await registerPairs().catch(()=>{});requestShortCode();if(isNative&&nativeMode==='host'){ $('nearby-visible-row').hidden=false;$('nearby-visible-status').hidden=false;if(startNearbyVisible){startNearbyVisible=false;$('nearby-visible').checked=true;setNearbyVisible(true)} }}renderPeers();changeMode(uiPrefs.mode,!host);if(host&&uiPrefs.mode==='chat')$('workspace-mode').value='normal';if(wasRejoining)notice('Reconnected to your approved room. Interrupted files must be sent again.');break;
  }
  case 'pong':clearTimeout(pingTimer);pingTimer=null;break;
  case 'resume-rejected':leaveResume(d.message||'Previous room session unavailable. Join again.');break;
- case 'pending':$('waiting-title').textContent='Waiting for approval…';$('waiting-detail').textContent='The room host needs to approve your device.';pendingGuestId=d.id;if(shortGuest&&d.short){Object.assign(shortGuest,{id:d.id,room:d.room,host:d.hostId});state('Compare verification number');}else state('Awaiting host approval');break;
+ case 'trusted-challenge':await answerTrustedPreflight(d);break;
+ case 'pending':if(shortGuest?.nearby&&!d.nearby){clearRoom();notice('Nearby protocol unavailable. Refresh and try again.');break}if(shortGuest?.trustedRecord&&!d.trusted){clearRoom();notice('Remembered-host protocol unavailable. Use a fresh invitation.');break}$('waiting-title').textContent='Waiting for approval…';$('waiting-detail').textContent='The room host needs to approve your device.';pendingGuestId=d.id;if(shortGuest&&d.short){Object.assign(shortGuest,{id:d.id,room:d.room,host:d.hostId});state(shortGuest.trustedRecord?'Verifying remembered host…':'Compare verification number');}else state('Awaiting host approval');break;
  case 'short-code':displayShortCode(d.code,d.pin,d.expiresIn);break;
+ case 'trusted-pin':if(host&&shareHostIdentity&&/^\d{4}$/.test(d.pin)){$('trusted-room-pin').textContent=d.pin;$('trusted-room-pin-panel').hidden=false}break;
  case 'short-key':await handleShortKey(d);break;
  case 'error':if(rejoining)leaveResume(d.message||'Unable to reconnect.');else notice(d.message);break;
- case 'ended':clearRoom();notice('Room ended or invitation declined.');break;
- case 'request':if(host){if(d.short){await handleShortRequest(d);await startTrustCheck(d)}else{requests.set(d.id,d.name);renderRequests();await startTrustCheck(d)}}break;
+ case 'ended':{const trustedAttempt=!!shortGuest?.trustedRecord;clearRoom();notice(trustedAttempt?'Remembered host unavailable or invitation declined. Use a new invitation.':'Room ended or invitation declined.');break}
+ case 'request':if(host){if(d.trusted){await handleTrustedRequest(d)}else if(d.short){await handleShortRequest(d);await startTrustCheck(d)}else{requests.set(d.id,d.name);renderRequests();await startTrustCheck(d)}}break;
  case 'trust-challenge':await onTrustChallenge(d);break;
- case 'trust-proof':if(isNative&&host)await onTrustProof(d);break;
- case 'pending-gone':requests.delete(d.id);shortHosts.delete(d.id);pendingTrust.delete(d.id);renderRequests();break;
+ case 'trust-proof':if(host)await onTrustProof(d);break;
+ case 'pending-gone':{if(externalFlow?.peerId===d.id)cancelExternalFlow();explicitSelection.delete(d.id);const usedShort=shortHosts.has(d.id)&&!shortHosts.get(d.id)?.trustedRecord&&!shortHosts.get(d.id)?.nearby;requests.delete(d.id);shortHosts.delete(d.id);pendingTrust.delete(d.id);renderRequests();if(host&&usedShort)requestShortCode();break}
  case 'roster':{
   awayGuests=host&&Array.isArray(d.away)?d.away.filter(x=>peerIdValid(x.id)&&typeof x.name==='string').slice(0,7):[];
   const ids=new Set(d.peers.map(x=>x.id));
-  for(const [id,p] of peers)if(!ids.has(id)){closeRTC(p);peers.delete(id);selection.delete(id);for(const x of outgoing.values())if(x.peer===id){x.cancelled=true;x.cancelReason='Device disconnected';x.wake?.(false);x.resumeWake?.(null);x.set('Device disconnected')}for(const x of incoming.values())if(x.peer===id&&!x.done)finishIncoming(x,'Device disconnected')}
+  for(const [id,p] of peers)if(!ids.has(id)){closeRTC(p);peers.delete(id);selection.delete(id);explicitSelection.delete(id);if(externalFlow?.peerId===id){cancelExternalFlow();notice('Automatic share stopped: recipient disconnected. Choose the files again.')}for(const x of outgoing.values())if(x.peer===id){x.cancelled=true;x.cancelReason='Device disconnected';x.wake?.(false);x.resumeWake?.(null);x.set('Device disconnected')}for(const x of incoming.values())if(x.peer===id&&!x.done)finishIncoming(x,'Device disconnected')}
   for(const item of d.peers)if(item.id!==me){const p=peer(item.id);p.name=item.name;p.host=item.host;if(requests.has(item.id))requests.delete(item.id);await announce(p)}
   renderRequests();renderPeers();break;
  }
  case 'key':{
   const p=peer(d.from);if(p.key)return;const k=d.payload;
-  p.key=await peerKey(identity,material,room,me,p.id,k.pub,k.proof);p.remotePub=k.pub;p.maxReceive=Number.isSafeInteger(k.maxReceive)?Math.max(0,Math.min(MAX_DIRECT,k.maxReceive)):MAX_MEMORY;p.supportsRTC=k.rtc===true;if([...peers.values()].filter(x=>x.key).length===1)selection.add(p.id);await announce(p);renderPeers();requestFileTrust(p).catch(()=>{});await startRTC(p,'local');
+  p.key=await peerKey(identity,material,room,me,p.id,k.pub,k.proof);p.remotePub=k.pub;p.maxReceive=Number.isSafeInteger(k.maxReceive)?Math.max(0,Math.min(MAX_DIRECT,k.maxReceive)):MAX_MEMORY;p.supportsRTC=k.rtc===true;if(!host&&p.host)explicitSelection.add(p.id);if([...peers.values()].filter(x=>x.key).length===1)selection.add(p.id);await announce(p);renderPeers();maybeSendExternal();packet(p,{t:'chat_file_capability',id:randomId()},'relay').catch(()=>{});packet(p,{t:'direct_share_capability',id:randomId()},'relay').catch(()=>{});requestFileTrust(p).catch(()=>{});await startRTC(p,'local');
   for(const s of p.signalQueue.splice(0))await handleSignal(p,s);break;
  }
  case 'signal':{const p=peer(d.from);if(!p.key){if(p.signalQueue.length<60)p.signalQueue.push(d.payload)}else await handleSignal(p,d.payload);break}
@@ -549,15 +991,22 @@ async function handleServer(d){
 function renderRequests(){const e=$('requests');e.replaceChildren();for(const [id,label] of requests){
  const row=el('div',undefined,'request'),ctx=shortHosts.get(id);
  row.append(el('p',label+' wants to connect.'));
- if(ctx){row.append(el('p','Match this number with the joining computer.'),el('p',ctx.sas,'pair-code'));const yes=button(ctx.sent?'Waiting for verification…':'Codes match — approve',()=>approveShort(ctx),'primary');yes.disabled=ctx.sent;row.append(yes);
-  const trust=pendingTrust.get(id);if(trust?.verified){const label=el('small','Verified device ID · '+trust.id.slice(0,12));label.title=trust.id;row.append(label);if(!trust.trusted){const remember=button('Codes match — approve & remember',()=>approveShort(ctx,true),'secondary');remember.disabled=ctx.sent;row.append(remember)}}
+ if(ctx?.trustedRecord){row.append(el('small',ctx.trustedVerified?'Remembered identity verified. Approve this join?':'Checking remembered-device identity…'));
+ if(ctx.trustedVerified){const yes=button(ctx.sent?'Waiting for verification…':'Approve',()=>approveShort(ctx,false,true),'primary');yes.disabled=ctx.sent;row.append(yes)}
+ }
+ else if(ctx){row.append(el('p',ctx.nearby?'Nearby request · compare the number on the other device, then approve.':'Match this number with the joining computer.'),el('p',ctx.sas,'pair-code'));
+  const trust=pendingTrust.get(id),canRemember=!!(trust?.verified&&!trust.trusted&&!ctx.sent);
+  if(trust?.verified){const label=el('small','Verified device ID · '+trust.id.slice(0,12));label.title=trust.id;row.append(label)}
+  if(canRemember)row.append(button('Codes match — approve & remember',()=>approveShort(ctx,true,true),'primary'));
+  const yes=button(ctx.sent?'Waiting for verification…':'Codes match — approve',()=>approveShort(ctx,false,true),canRemember?'secondary':'primary');yes.disabled=ctx.sent;row.append(yes);
  }
  else {
   const trust=pendingTrust.get(id);
   if(trust?.verified){const label=el('small',(trust.trusted?'Remembered device':'Verified device ID')+' · '+trust.id.slice(0,12));label.title=trust.id;row.append(label)}
   else if(trust)row.append(el('small',trust.invalid?'Device ID proof failed. Approve only if you know this device.':'Verifying device ID…'));
-  row.append(button('Approve',()=>approveRequest(id),'primary'));
-  if(trust?.verified&&!trust.trusted)row.append(button('Approve & remember',()=>rememberAndApprove(id),'secondary'));
+  const canRemember=!!(trust?.verified&&!trust.trusted);
+  if(canRemember)row.append(button('Approve & remember',()=>rememberAndApprove(id),'primary'));
+  row.append(button('Approve',()=>approveRequest(id,true),canRemember?'secondary':'primary'));
  }
  row.append(button('Decline',()=>{send('deny',id);requests.delete(id);shortHosts.delete(id);pendingTrust.delete(id);renderRequests()}));e.append(row)
  }
@@ -571,14 +1020,15 @@ function renderPeers(){const list=$('peer-list'),targets=$('recipient-list');lis
  for(const p of peers.values()){const row=el('div',undefined,'peer'),details=el('div',undefined,'peer-info');const network=networkOf(p);details.append(el('b',p.name),el('small',network.label,'route-label route-'+network.kind));
  if(network.kind==='direct'||network.kind==='unknown'){details.append(el('small','Server bypassed · LAN not confirmed','muted'))}
  if(network.kind==='local')details.append(el('small','Private-network route · server bypassed','muted'));
- if(p.autoAccept){let line=el('small',p.rememberedId?'Remembered device · auto-accept on':'Auto-accept on (this room)');line.className='trust-label';details.append(line,button('Revoke auto-accept',()=>pausePeerFiles(p),'linkbtn'))}
+ if(p.autoAccept&&uiPrefs.autoFiles){let line=el('small',p.rememberedId?'Remembered device · auto-accept on':'Auto-accept on (this room)');line.className='trust-label';details.append(line,button('Revoke auto-accept',()=>pausePeerFiles(p),'linkbtn'))}
  else if(p.rememberedId)details.append(el('small','Remembered device · auto-accept paused','trust-label'),button('Allow files automatically',()=>allowPeerFiles(p),'linkbtn'))
+ if(p.chatAutoScopes?.size)details.append(el('small','Chat files · auto-accept this session','trust-label'),button('Revoke chat auto-accept',()=>{p.chatAutoScopes.clear();renderPeers()},'linkbtn'));
  if(p.verifiedFileIdentity&&!p.rememberedId){const label=el('small','Verified ID · '+p.verifiedFileIdentity.id.slice(0,12),'muted');label.title=p.verifiedFileIdentity.id;details.append(label,button('Remember & auto-accept files',()=>rememberFilePeer(p).catch(()=>notice('Could not remember device. Try again.')),'linkbtn'))}
  row.append(el('span',p.name.slice(0,2).toUpperCase(),'avatar'),details);if(p.key&&p.supportsRTC&&!directReady(p)){details.append(button('Retry direct',()=>{p.rtcRetries=0;if(me<p.id)startRTC(p,config.stun?'online':'local',true).catch(()=>{});else signal(p,{reconnect:true,epoch:p.epoch});notice('Trying direct connection again…')},'linkbtn'))}if(host)row.append(button('Remove',()=>send('kick',p.id),'linkbtn'));list.append(row);
- const label=el('label',undefined,'recipient'),c=el('input');c.type='checkbox';c.checked=selection.has(p.id);c.disabled=!p.key;c.onchange=()=>{if(c.checked)selection.add(p.id);else selection.delete(p.id);enable()};label.append(c,el('span',p.name));targets.append(label)}
+ const label=el('label',undefined,'recipient'),c=el('input');c.type='checkbox';c.checked=selection.has(p.id);c.disabled=!p.key;c.onchange=()=>{if(c.checked){selection.add(p.id);explicitSelection.add(p.id)}else{selection.delete(p.id);explicitSelection.delete(p.id);if(externalFlow?.peerId===p.id)cancelExternalFlow()}enable();selectExternalTarget()};label.append(c,el('span',p.name));targets.append(label)}
  if(!peers.size)targets.append(el('small','Invite or reconnect a device to send'));enable();updateRoomMode();renderConnectionBar();refreshChatTargets();
 }
-function enable(){$('send-text').disabled=textSending||!selected().length;$('send-clipboard').disabled=textSending||!selected().length;$('send-files').disabled=filesSending||!selected().length||!files.length}
+function enable(){$('send-text').disabled=textSending||!selected().length;$('send-clipboard').disabled=textSending||!selected().length;$('send-files').disabled=uiPrefs.mode==='clipboard'||filesSending||!selected().length||!files.length;updateExternalControls()}
 function closeRTC(p){
  clearTimeout(p.localTimer);clearTimeout(p.retryTimer);p.localTimer=p.retryTimer=null;
  const dc=p.dc,pc=p.pc;p.dc=null;p.pc=null;p.network=null;
@@ -681,6 +1131,26 @@ async function packet(p,m,route){
  const start=Date.now();while(ws.bufferedAmount>1024*1024){await new Promise(r=>setTimeout(r,20));if(Date.now()-start>15000||ws.readyState!==WebSocket.OPEN)throw Error('Relay stalled')}
  send('relay',p.id,encoded);return 'relay';
 }
+let bulkZipBusy=false;
+function availableDownloads(){return [...$('transfers').children].map(card=>card.receivedDownload).filter(Boolean)}
+function refreshBulkDownload(){
+ const count=availableDownloads().length,b=$('download-all');b.hidden=!count;
+ b.disabled=bulkZipBusy;b.textContent=bulkZipBusy?'Preparing ZIP…':'Download all ('+count+')';
+}
+async function downloadAll(){
+ if(bulkZipBusy)return;
+ const files=availableDownloads(),g=generation;if(!files.length)return;
+ bulkZipBusy=true;refreshBulkDownload();
+ const cancelled=()=>g!==generation||files.some(f=>!urls.has(f.url));
+ try{
+  const zip=await makeReceivedZip(files,{cancelled,progress:(n,total)=>{$('download-all').textContent='ZIP '+n+'/'+total+'…'}});
+  if(cancelled())return;
+  const url=URL.createObjectURL(zip),a=el('a');a.href=url;a.download='DropBridge-received-'+new Date().toISOString().slice(0,19).replace(/:/g,'-')+'.zip';
+  urls.add(url);document.body.append(a);a.click();a.remove();setTimeout(()=>{if(urls.delete(url))URL.revokeObjectURL(url)},60000);
+  notice('ZIP download started. Individual files remain available.');
+ }catch(e){if(!cancelled())notice('Could not prepare ZIP: '+e.message)}
+ finally{bulkZipBusy=false;refreshBulkDownload()}
+}
 function clearableCard(card){return card.dataset.done==='1'&&!card.dispose}
 function clearFinished(){
  let count=0;for(const card of [...$('transfers').children])if(clearableCard(card)){card.remove();count++}
@@ -708,7 +1178,14 @@ async function sendTextPayload(text,targets,clipboard){
  return Promise.all(targets.map(async p=>{let x,id;try{x=transferCard((clipboard?'Clipboard → ':'Text → ')+p.name,clipboard?'Clipboard message':'Encrypted message','out');id=randomId();x.peer=p.id;x.id=id;x.done=false;outgoing.set(idFor(p,id),x);x.set('Sending…');await chatPacket(p,{t:'text',id,text,...(clipboard?{clipboard:true}:{})});setTimeout(()=>{if(!x.done){x.done=true;x.set('Delivery not confirmed');x.card.dataset.done='1';outgoing.delete(idFor(p,id))}},15000);return true}catch(e){if(x){x.done=true;x.set('Send failed');x.card.dataset.done='1';if(id)outgoing.delete(idFor(p,id))}notice(e.message);return false}}));
 }
 function markSeen(p,id){const key=idFor(p,id);if(seen.has(key))return false;seen.set(key,true);if(seen.size>1000)seen.delete(seen.keys().next().value);return true}
-function addFileList(arr){for(const f of arr)if(files.length<20)files.push(f);renderFiles()}
+function addFileList(arr){
+ const chosen=[];for(const f of arr)if(files.length<20){files.push(f);chosen.push(f)}renderFiles();
+ if(uiPrefs.autoSend&&uiPrefs.mode==='normal'&&!filesSending&&chosen.length){
+  const targets=eligibleAutoTargets(selected(),explicitSelection,peers,true);
+  if(targets.length)sendFiles(chosen,targets,true);
+  else notice('Automatic send needs an explicitly selected, connected recipient. Review the draft.');
+ }
+}
 function renderFiles(){const list=$('selected-files');list.replaceChildren();files.forEach((f,i)=>{const row=el('div',undefined,'file-row');row.append(el('span',f.name+' · '+bytes(f.size)),button('×',()=>{files.splice(i,1);renderFiles()},'linkbtn'));list.append(row)});enable()}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function waitAck(x,expected){
@@ -774,8 +1251,10 @@ async function preferDirect(p,f,cancelled=()=>false){
  while(performance.now()-start<max){if(directReady(p))return true;if(cancelled()||peers.get(p.id)!==p)return false;await new Promise(r=>setTimeout(r,100))}
  return directReady(p);
 }
-async function offerFile(p,f){
- const g=generation,x=transferCard(f.name+' → '+p.name,bytes(f.size)+' • Selecting route','out');showInbox();
+async function offerFile(p,f,chatScope=null,directShare=false){
+ if(chatScope&&!p.chatFiles)throw Error('Recipient needs a newer version for chat attachments');
+ const g=generation,x=transferCard(f.name+' → '+p.name,bytes(f.size)+' • Selecting route','out');
+ if(chatScope)addChatAttachment(x,p,chatScope==='all'?'all':p.id,f.name,true);else showInbox();
  x.set('Checking best available connection…');
  let cancelled=false;x.actions.append(button('Cancel',()=>{cancelled=true;x.set('Cancelled');x.card.dataset.done='1';x.actions.replaceChildren()},'danger'));
  let route=await preferDirect(p,f,()=>cancelled||generation!==g)?'direct':'relay';
@@ -785,12 +1264,12 @@ async function offerFile(p,f){
  const limit=route==='direct'?Math.min(MAX_DIRECT,p.maxReceive):Math.min(config.relayFileLimit,MAX_RELAY,p.maxReceive);
  x.subTitle.textContent=bytes(f.size)+' • '+routeLabel(p,route);
  if(f.size>limit){x.set('File too large for '+route+' or receiver. Max '+bytes(limit));x.card.dataset.done='1';return}
- const id=randomId(),k=idFor(p,id);Object.assign(x,{peer:p.id,id,route,file:f,size:f.size,ack:-2,sent:-1,cancelled:false,retries:0});
+ const id=randomId(),k=idFor(p,id);let delivered=false;Object.assign(x,{peer:p.id,id,route,file:f,size:f.size,ack:-2,sent:-1,cancelled:false,retries:0});
  outgoing.set(k,x);const progress=el('progress');progress.max=f.size||1;progress.value=0;x.card.append(progress);x.progress=progress;
  x.set('Waiting for acceptance');
  x.actions.append(button('Cancel',()=>{x.cancelled=true;x.cancelReason='Cancelled';x.wake?.(false);x.resumeWake?.(null);packet(p,{t:'cancel',id}).catch(()=>{});x.set('Cancelled')},'danger'));
  try{
-  await packet(p,{t:'offer',id,name:f.name.slice(0,180),size:f.size,route},route);
+  await packet(p,{t:'offer',id,name:f.name.slice(0,180),size:f.size,route,...(chatScope?{chatFile:true,chatScope}:{}),...(directShare?{directShare:true}:{})},route);
   await waitAck(x,-1);x.started=performance.now();x.lastAckAt=x.started;x.set('Transferring…');
   const total=Math.ceil(f.size/CHUNK);let seq=0,done=false;
   while(!done){
@@ -816,18 +1295,19 @@ async function offerFile(p,f){
     const resumed=await recoverFile(p,x,e);if(resumed.complete)done=true;else seq=resumed.next;
    }
   }
-  progress.value=f.size||1;const elapsed=Math.max((performance.now()-x.started)/1000,.001);x.set('Delivered ✓ · '+bytes(f.size/elapsed)+'/s avg'+(x.retries?' · recovered':''));
+  delivered=true;progress.value=f.size||1;const elapsed=Math.max((performance.now()-x.started)/1000,.001);x.set('Delivered ✓ · '+bytes(f.size/elapsed)+'/s avg'+(x.retries?' · recovered':''));
  }catch(e){x.set(e.message);packet(p,{t:'cancel',id}).catch(()=>{});if(!x.cancelled&&peers.get(p.id)===p)x.card.dataset.retry='true'}
- finally{x.done=true;x.card.dataset.done='1';x.actions.replaceChildren();outgoing.delete(k);if(x.card.dataset.retry==='true')x.actions.append(button('Retry file',()=>{x.actions.replaceChildren();offerFile(p,f).catch(e=>notice(e.message))},'secondary'))}
+ finally{x.done=true;x.card.dataset.done='1';x.actions.replaceChildren();outgoing.delete(k);if(x.card.dataset.retry==='true')x.actions.append(button('Retry file',()=>{if(f.externalId){if(filesSending)return notice('A file transfer is already in progress.');if(!externalFiles.some(e=>e.id===f.externalId))return notice('This queued file is no longer available.');if(peers.get(p.id)!==p||!p.key)return notice('Recipient disconnected. Review the queued file again.');if(uiPrefs.mode!=='normal')return notice('Switch to Normal mode to retry this file.');cancelExternalFlow();x.actions.replaceChildren();sendFiles([f],[p],false,directShare).catch(e=>notice(e.message));return}x.actions.replaceChildren();offerFile(p,f,chatScope,directShare).catch(e=>notice(e.message))},'secondary'))} return delivered;
 }
-async function sendFiles(){
- if(filesSending)return;
- const targets=selected(),chosen=files.slice(),g=generation;if(!targets.length||!chosen.length)return notice('Select files and recipients');
- filesSending=true;files=[];renderFiles();
- const status=$('file-batch-status');status.hidden=false;let finished=0;
+async function sendFiles(batch=null,recipients=null,automatic=false,directShare=false){
+ if(filesSending||uiPrefs.mode==='clipboard')return;
+ const targets=recipients||selected(),chosen=batch||files.slice(),g=generation;if(!targets.length||!chosen.length)return notice('Select files and recipients');
+ if(automatic&&(!eligibleAutoTargets(targets,explicitSelection,peers,!directShare).length||(directShare&&targets.some(p=>!p.directShare))))return notice('Recipient changed. Review and send again.');
+ filesSending=true;files=files.filter(f=>!chosen.includes(f));renderFiles();
+ const status=$('file-batch-status');status.hidden=false;let finished=0;const successful=new Map(chosen.map(f=>[f,0]));
  const total=targets.length*chosen.length;setText(status,'Processing '+total+' file transfer'+(total===1?'':'s')+'…');
- try{await Promise.all(targets.map(async p=>{for(const f of chosen){if(g!==generation||peers.get(p.id)!==p)break;try{await offerFile(p,f)}catch(e){notice(e.message)}finally{if(g===generation){finished++;setText(status,finished+' / '+total+' processed · see Transfers for results')}}}}))}
- finally{if(g===generation){filesSending=false;status.hidden=true;enable()}}
+ try{await Promise.all(targets.map(async p=>{for(const f of chosen){if(g!==generation||peers.get(p.id)!==p)break;try{if(await offerFile(p,f,null,directShare||!!(f.externalId&&p.directShare)))successful.set(f,successful.get(f)+1)}catch(e){notice(e.message)}finally{if(g===generation){finished++;setText(status,finished+' / '+total+' processed · see Transfers for results')}}}}))}
+ finally{if(g===generation){for(const f of chosen)if(f.externalId&&successful.get(f)===targets.length)await removeExternalFile(f.externalId).catch(()=>{});filesSending=false;status.hidden=true;enable();maybeSendExternal()}}
 }
 function finishIncoming(x,status){
  if(x.done)return;x.done=true;x.card.dataset.done='1';x.set(status);x.actions.replaceChildren();
@@ -837,7 +1317,7 @@ function finishIncoming(x,status){
 }
 async function acceptFile(p,x,always=false,toDisk=false){
  if(x.accepted||x.accepting||x.done)return;
- if(!toDisk&&receivedBytes+x.size>MAX_MEMORY){x.set('Memory limit reached. Discard a completed file or choose Save to disk.');if(always)p.autoAccept=false;renderPeers();return}
+ if(!toDisk&&receivedBytes+x.size>MAX_MEMORY){x.set('Memory limit reached. Discard a completed file or choose Save to disk.');if(always&&!x.chatFile)p.autoAccept=false;renderPeers();return}
  if(toDisk&&!CAN_SAVE){x.set('Direct-to-disk saving is not supported in this browser.');return}
  x.accepting=true;
  if(toDisk){
@@ -849,7 +1329,8 @@ async function acceptFile(p,x,always=false,toDisk=false){
   }catch(e){x.accepting=false;if(!x.done)x.set(e.name==='AbortError'?'Save cancelled. Accept or decline.':'Cannot open destination. Choose another location.');return}
  }
  if(x.done){x.accepting=false;return}
- if(always){if(p.rememberedId)pausedFileTrust.delete(p.rememberedId);p.autoAccept=true;renderPeers()}
+ if(always&&x.chatFile){(p.chatAutoScopes??=new Set()).add(x.chatScope);renderPeers()}
+ if(always&&!x.chatFile&&uiPrefs.autoFiles){if(p.rememberedId)pausedFileTrust.delete(p.rememberedId);p.autoAccept=true;renderPeers()}
  x.accepted=true;x.accepting=false;
  if(!x.writer){receivedBytes+=x.size;x.reserved=true}
  x.started=performance.now();x.lastChunkAt=x.started;
@@ -883,13 +1364,16 @@ async function handlePacket(p,m,route){
  switch(m.t){
  case 'file-trust-challenge':await answerFileTrust(p,m).catch(()=>{});break;
  case 'file-trust-proof':await verifyFileTrust(p,m).catch(()=>{});break;
+ case 'trusted-pair':await guestPairGrant(p,m.handle).catch(()=>{});break;
+ case 'direct_share_capability':if(!p.directShare){p.directShare=true;updateExternalControls();packet(p,{t:'direct_share_capability',id:randomId()},'relay').catch(()=>{});maybeSendExternal()}break;
+ case 'chat_file_capability':if(!p.chatFiles){p.chatFiles=true;packet(p,{t:'chat_file_capability',id:randomId()},'relay').catch(()=>{});if(chatVisible())chatStatus()}break;
  case 'chat':{
   if(typeof m.text!=='string'||!m.text.trim()||m.text.length>CHAT_TEXT_MAX||!['all','direct'].includes(m.scope))return;
   if(markSeen(p,m.id))addChat({id:m.id,target:m.scope==='all'?'all':p.id,text:m.text,name:p.name,own:false,time:Date.now()});
   await chatPacket(p,{t:'chat_received',id:m.id}).catch(()=>{});break;
  }
  case 'chat_received':{
-  const item=chatHistory.find(x=>x.own&&x.id===m.id&&x.recipients.includes(p.id));
+  const item=chatHistory.find(x=>x.own&&x.id===m.id&&x.recipients?.includes(p.id));
   if(item){item.acked.add(p.id);if(chatVisible())renderChat()}break;
  }
  case 'chat_typing':{
@@ -912,18 +1396,23 @@ async function handlePacket(p,m,route){
   if(incoming.size>=12)return packet(p,{t:'decline',id:m.id});
   const safeName=m.name.replace(/[\\/\x00-\x1f]/g,'_').slice(0,180)||'download';
   const x=transferCard(safeName+' ← '+p.name,bytes(m.size)+' • '+routeLabel(p,m.route),'in');
-  Object.assign(x,{peer:p.id,key,id:m.id,size:m.size,name:safeName,route:m.route,parts:[],offset:0,seq:0,accepted:false});incoming.set(key,x);
-  x.set('Accept this file?');notice(p.name+' wants to send a file. Open Inbox.');showInbox();
+  const chatFile=m.chatFile===true,directShare=m.directShare===true;
+  Object.assign(x,{peer:p.id,key,id:m.id,size:m.size,name:safeName,route:m.route,parts:[],offset:0,seq:0,accepted:false,chatFile,directShare,chatScope:m.chatScope==='all'?'all':'direct'});incoming.set(key,x);
+  x.set('Accept this file?');
+  if(chatFile){addChatAttachment(x,p,m.chatScope==='all'?'all':p.id,safeName,false);notice(p.name+' sent a chat attachment. Approve in Chat or Transfers.')}
+  else{notice(p.name+' wants to send a file. Open Inbox.');showInbox()}
   const memoryAvailable=receivedBytes+x.size<=MAX_MEMORY;
   if(memoryAvailable){
-   x.actions.append(button('Accept once',()=>acceptFile(p,x,false,false),'primary'),
-      button('Always accept',()=>acceptFile(p,x,true,false),'secondary'));
-   const hint=el('small','Always accept allows this device to send files for this room only. You can revoke it in Devices.');x.card.append(hint);
+   x.actions.append(button('Accept once',()=>acceptFile(p,x,false,false),'primary'));
+   if(chatFile){x.actions.append(button('Always accept (this session)',()=>acceptFile(p,x,true,false),'secondary'));x.card.append(el('small','Applies only to this sender in this connected session. Revoke in Devices.'))}
+   if(!chatFile&&!directShare&&uiPrefs.autoFiles){x.actions.append(button('Always accept',()=>acceptFile(p,x,true,false),'secondary'));
+   const hint=el('small','Always accept allows this device to send files for this room only. You can revoke it in Devices.');x.card.append(hint)}
   }
   if(CAN_SAVE)x.actions.append(button(x.size>MAX_MEMORY?'Save & accept':'Save to disk',()=>acceptFile(p,x,false,true),memoryAvailable?'secondary':'primary'));
   x.actions.append(button('Decline',()=>{finishIncoming(x,'Declined');packet(p,{t:'decline',id:x.id}).catch(()=>{})},'linkbtn'));
   if(!memoryAvailable)x.set(CAN_SAVE?'Choose where to save this file.':'Receiver memory is full; decline or discard completed files.');
-  if(p.autoAccept&&memoryAvailable){x.set(p.rememberedId?'Automatically accepted from remembered device':'Automatically accepted for this room');await acceptFile(p,x,false,false)}
+  if(chatFile&&!directShare&&p.chatAutoScopes?.has(x.chatScope)&&uiPrefs.mode!=='clipboard'&&memoryAvailable){x.set('Automatically accepted for this chat session');await acceptFile(p,x,false,false)}
+  else if(!chatFile&&!directShare&&uiPrefs.autoFiles&&uiPrefs.mode!=='clipboard'&&p.autoAccept&&memoryAvailable){x.set(p.rememberedId?'Automatically accepted from remembered device':'Automatically accepted for this room');await acceptFile(p,x,false,false)}
   setTimeout(()=>{if(!x.done&&!x.accepted&&!x.accepting){finishIncoming(x,'Offer expired');packet(p,{t:'decline',id:x.id}).catch(()=>{})}},120000);break;
  }
  case 'resume':{
@@ -950,7 +1439,8 @@ async function handlePacket(p,m,route){
    const blob=new Blob(inc.parts,{type:'application/octet-stream'}),url=URL.createObjectURL(blob);urls.add(url);inc.done=true;inc.parts=[];incoming.delete(key);inc.card.dataset.done='1';
    inc.set('Ready to download · '+speed);inc.actions.replaceChildren();
    const a=el('a','Download file ↓');a.href=url;a.download=inc.name;
-   const discard=()=>{if(urls.delete(url)){URL.revokeObjectURL(url);if(inc.reserved){receivedBytes=Math.max(0,receivedBytes-inc.size);inc.reserved=false}}inc.actions.replaceChildren();inc.card.dispose=null;inc.set('File discarded')};
+   inc.card.receivedDownload={name:inc.name,blob,url};refreshBulkDownload();
+   const discard=()=>{inc.card.receivedDownload=null;refreshBulkDownload();if(urls.delete(url)){URL.revokeObjectURL(url);if(inc.reserved){receivedBytes=Math.max(0,receivedBytes-inc.size);inc.reserved=false}}inc.actions.replaceChildren();inc.card.dispose=null;inc.set('File discarded')};
    inc.card.dispose=discard;inc.actions.append(a,button('Discard',discard,'linkbtn'));
   }
   inc.progress.value=inc.size||1;completedIncoming.set(key,{next:inc.seq});if(completedIncoming.size>1000)completedIncoming.delete(completedIncoming.keys().next().value);await packet(p,{t:'ack',id:m.id,seq:m.seq},inc.route).catch(()=>{});break;
@@ -964,27 +1454,44 @@ async function handlePacket(p,m,route){
   if(inc)finishIncoming(inc,'Cancelled');break;
  }
 }
+$('trusted-pin').addEventListener('input',()=>{$('trusted-pin').value=$('trusted-pin').value.replace(/[^0-9]/g,'').slice(0,4)});
+$('trusted-pin').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();startTrustedJoin()}});
+$('trusted-join').onclick=()=>startTrustedJoin();
+$('trusted-pin-rotate').onclick=()=>{if(host&&me)send('trusted-pin-rotate')};
+$('trusted-cancel').onclick=()=>{selectedTrustedHost=null;$('trusted-pin-form').hidden=true;$('trusted-pin').value=''};
 $('code').addEventListener('input',()=>{$('pair-pin-row').hidden=!shortCodeOf($('code').value);if($('pair-pin-row').hidden)$('pair-pin').value=''});
 $('pair-pin').addEventListener('input',()=>{$('pair-pin').value=$('pair-pin').value.replace(/[^0-9]/g,'').slice(0,4)});
 for(const id of ['code','pair-pin'])$(id).addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();setup(false)}});
-$('inbox-jump').onclick=()=>{if(window.DropBridgeLayout)showInbox();else $('transfers').scrollIntoView({behavior:'smooth',block:'start'})};$('create').onclick=()=>setup(true);$('join').onclick=()=>setup(false);$('cancel-join').onclick=clearRoom;$('leave').onclick=clearRoom;
+$('inbox-jump').onclick=()=>{if(window.DropBridgeLayout)showInbox();else $('transfers').scrollIntoView({behavior:'smooth',block:'start'})};$('create').onclick=()=>setup(true);$('receive-direct').onclick=startReceiveDirect;$('join').onclick=()=>setup(false);$('cancel-join').onclick=clearRoom;$('leave').onclick=clearRoom;
 $('short-pair-generate').onclick=requestShortCode;$('copy-invite').onclick=()=>copy(inviteLink());$('copy-code').onclick=()=>copy(secret);$('show-code').onclick=()=>{const p=$('phrase');p.hidden=!p.hidden;p.textContent=p.hidden?'':secret;$('show-code').textContent=p.hidden?'Show full invite code':'Hide full invite code'};
-$('all').onclick=()=>{for(const p of peers.values())if(p.key)selection.add(p.id);renderPeers()};$('none').onclick=()=>{selection.clear();renderPeers()};
-$('send-text').onclick=()=>sendText(false);$('send-clipboard').onclick=()=>sendText(true);$('send-files').onclick=sendFiles;
+$('all').onclick=()=>{for(const p of peers.values())if(p.key){selection.add(p.id);explicitSelection.add(p.id)}renderPeers();selectExternalTarget()};$('none').onclick=()=>{selection.clear();explicitSelection.clear();if(externalFlow?.peerId)cancelExternalFlow();renderPeers()};
+$('send-text').onclick=()=>sendText(false);$('send-clipboard').onclick=()=>sendText(true);$('send-files').onclick=()=>sendFiles();
 $('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();sendText()}});
-$('chat-open').onclick=openChat;$('chat-back').onclick=closeChat;$('chat-send').onclick=sendChat;
-$('chat-input').maxLength=CHAT_TEXT_MAX;$('chat-input').addEventListener('input',typingChat);
-$('chat-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();sendChat()}});
-$('chat-target').onchange=()=>{chatTarget=$('chat-target').value;chatUnread.delete(chatTarget);refreshChatTargets();renderChat(true)};
+$('workspace-mode').onchange=()=>changeMode($('workspace-mode').value);
+$('chat-mode').onchange=()=>changeMode($('chat-mode').value);
+$('chat-open').onclick=()=>changeMode('chat');$('chat-back').onclick=()=>closeChat();$('chat-send').onclick=()=>{if(chatDraft)commitChatDraft();if($('chat-input').value.trim())sendChat()};
+$('chat-attach').onclick=()=>{$('chat-files').click()};$('chat-files').onchange=()=>{const chosen=[...$('chat-files').files];$('chat-files').value='';chooseChatFiles(chosen)};$('chat-media-picker').onclick=()=>{$('chat-media-files').click()};$('chat-media-files').onchange=()=>{const chosen=[...$('chat-media-files').files];$('chat-media-files').value='';chooseChatFiles(chosen)};$('chat-file-draft-send').onclick=commitChatDraft;$('chat-file-draft-cancel').onclick=clearChatDraft;
+$('qr-toggle').onclick=()=>setQR($('qr').hidden);
+function openSettings(){const d=$('settings-dialog');syncSettings();if(!d.open)d.showModal()}
+$('settings-open').onclick=openSettings;$('clipboard-settings').onclick=openSettings;$('settings-close').onclick=()=>$('settings-dialog').close();
+$('auto-files').onchange=()=>{uiPrefs.autoFiles=$('auto-files').checked;saveUiPrefs();if(me){renderPeers();notice(uiPrefs.autoFiles?'Automatic files enabled for verified remembered devices only.':'Automatic file acceptance is off.')}};
+$('auto-send').onchange=()=>{uiPrefs.autoSend=$('auto-send').checked;saveUiPrefs();notice(uiPrefs.autoSend?'New attachments auto-send only to your selected verified recipients.':'New attachments require Send. Existing drafts are unchanged.')};
+document.body.dataset.workspaceMode=uiPrefs.mode;syncSettings();
+$('chat-input').maxLength=CHAT_TEXT_MAX;$('chat-input').addEventListener('input',()=>{const input=$('chat-input');input.style.height='42px';input.style.height=Math.min(100,Math.max(42,input.scrollHeight))+'px';typingChat()});
+$('chat-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();$('chat-send').click()}});
+if(window.visualViewport){const syncChatViewport=()=>{if(chatVisible()){$('chat-screen').style.setProperty('--chat-viewport-height',window.visualViewport.height+'px');$('chat-screen').style.setProperty('--chat-viewport-top',window.visualViewport.offsetTop+'px')}};window.visualViewport.addEventListener('resize',syncChatViewport);window.visualViewport.addEventListener('scroll',syncChatViewport)}
+$('chat-target').onchange=()=>{if(chatDraft)clearChatDraft();chatSelectionExplicit=true;chatTarget=$('chat-target').value;chatExplicitPeers=new Set(chatTargets().map(p=>p.id));chatUnread.delete(chatTarget);refreshChatTargets();renderChat(true)};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&chatVisible())closeChat()});
 setInterval(()=>{for(const [id,x] of chatTyping)if(x.until<=Date.now())chatTyping.delete(id);if(chatVisible())chatStatus()},1000);
 
 $('paste').onclick=async()=>{try{$('text').value=(isNative?(await nativeCall('paste')).text:await navigator.clipboard.readText()).slice(0,16000)}catch{$('text').focus();notice('Clipboard permission unavailable. Press paste in the text box.')}};
 $('dropzone').onclick=e=>{if(e.target!==$('files'))$('files').click()};$('dropzone').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('files').click()}};$('files').onchange=()=>{addFileList($('files').files);$('files').value=''};
+$('media-picker').onclick=()=>{$('media-files').click()};$('media-files').onchange=()=>{addFileList($('media-files').files);$('media-files').value=''};
 $('dropzone').ondragover=e=>{e.preventDefault();$('dropzone').classList.add('drag')};$('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');addFileList(e.dataTransfer.files)};
 $('device').value=loadDeviceName();
 $('device').addEventListener('change',saveDeviceName);
 $('clear-finished').onclick=clearFinished;
+$('download-all').onclick=downloadAll;
 const capHint=$('direct-limit');if(capHint)capHint.textContent='Up to '+bytes(MAX_RECEIVE)+' direct · '+bytes(Math.min(MAX_RELAY,config.relayFileLimit))+' relay';
 if(!isSecureContext||!globalThis.crypto?.subtle){$('secure-warning').hidden=false;$('create').disabled=true;$('join').disabled=true}
 function consumeInvite(){
@@ -1000,7 +1507,7 @@ function consumeInvite(){
 $('invite-remember').onchange=()=>{$('remember-join').checked=$('invite-remember').checked;$('remember-join').dispatchEvent(new Event('change'))};
 $('invite-join').onclick=()=>setup(false);
 $('invite-dismiss').onclick=()=>{$('invite-banner').hidden=true;$('code').value=''};
-consumeInvite();window.addEventListener('hashchange',consumeInvite);
+applyPairPrefs();consumeInvite();window.addEventListener('hashchange',consumeInvite);
 function inspectRoomNetwork(){if(!me||document.hidden)return;for(const p of peers.values())if(p.key)inspectNetwork(p)}
 setInterval(inspectRoomNetwork,3000);
 document.addEventListener('visibilitychange',inspectRoomNetwork);
@@ -1054,13 +1561,19 @@ async function pollNativeClipboard(){
  finally{nativePolling=false}
 }
 $('remember-join').addEventListener('change',async()=>{
- $('invite-remember').checked=$('remember-join').checked;
+ $('invite-remember').checked=$('remember-join').checked;savePairPref('remember',$('remember-join').checked);
  if(!$('remember-join').checked){$('join-device-id').textContent='';return}
  try{const d=await getDeviceIdentity();if($('remember-join').checked){$('join-device-id').textContent='Your device ID: '+d.id.slice(0,12);$('join-device-id').title=d.id}}catch{$('remember-join').checked=false;$('invite-remember').checked=false;notice('Persistent device ID unavailable in this browser.')}
 });
-if($('host-file-identity'))$('host-file-identity').checked=isNative;
+applyPairPrefs();
+$('host-file-identity').addEventListener('change',()=>savePairPref('shareIdentity',$('host-file-identity').checked));
+for(const id of ['trust-auto','web-trust-auto'])$(id).addEventListener('change',()=>{
+ const value=$(id).checked;$('trust-auto').checked=value;$('web-trust-auto').checked=value;savePairPref('autoApprove',value);allowRememberedAuto=value;
+ if(host&&me){renderRequests();scheduleRegisterPairs()}
+});
+
 if(isNative){
- $('native-identity').hidden=false;$('native-room-trust').hidden=false;
+ $('native-identity').hidden=false;$('native-room-trust').hidden=false;$('external-start-room').onclick=()=>startExternalSenderRoom();$('external-cancel-auto').onclick=()=>{cancelExternalFlow();notice('Automatic share cancelled. Files stay in the Windows queue.')};$('external-send').onclick=sendExternalQueued;$('external-review').onclick=addExternalDraft;$('external-chat-ready').onclick=addExternalDraft;window.DropBridgeExternalShareWake=()=>checkExternalFiles().catch(()=>{});setInterval(checkExternalFiles,1400);checkExternalFiles();$('nearby-panel').hidden=false;$('nearby-scan').onclick=scanNearby;$('nearby-host').onclick=hostNearby;$('nearby-visible').onchange=()=>setNearbyVisible($('nearby-visible').checked);
  $('native-mode').textContent=nativeMode==='online'||nativeBase.startsWith('https://')?'Online · local direct preferred, online fallback':'Local LAN · '+nativeBase+' · no internet required';
  if(nativeMode){
   const modeSelect=$('native-mode-select');
@@ -1080,7 +1593,7 @@ if(isNative){
    const button=$('native-mode-apply');button.disabled=true;$('create').disabled=true;$('join').disabled=true;
    $('native-mode-reason').textContent=modeSelect.value==='auto'?'Checking best available connection…':'Changing connection…';
    try{
-    await saveDeviceName();
+    await pairPrefsPending;await saveDeviceName();
     await nativeCall('mode-set',{mode:modeSelect.value,address:modeSelect.value==='host'?$('native-adapter').value:modeSelect.value==='join'?$('native-address').value.trim():null});
     const code=$('code').value.trim();
     location.replace('/'+(validId(code)?'#join='+code:''));
@@ -1090,7 +1603,7 @@ if(isNative){
 
  getDeviceIdentity().then(d=>{$('native-device-id').textContent=d.id.slice(0,12);$('native-device-id').title=d.id}).catch(()=>{$('native-device-id').textContent='Unavailable'});
  renderTrustList();
- $('native-clipboard').hidden=false;
+ $('native-clipboard').hidden=false;$('web-clipboard-settings').hidden=true;$('clipboard-summary').hidden=false;
  $('native-send').addEventListener('change',configureNativeSync);
  $('native-receive').addEventListener('change',configureNativeSync);
  $('native-words').addEventListener('change',configureNativeSync);
@@ -1119,11 +1632,12 @@ if(!isNative){
   for(const p of peers.values())if(p.rememberedId&&!trusted.has(p.rememberedId)){
    forgottenFileTrust.add(p.rememberedId);pausedFileTrust.add(p.rememberedId);p.rememberedId=null;p.autoAccept=false
   }
-  renderPeers();renderTrustList()
+  renderPeers();renderTrustList();scheduleRegisterPairs()
  });
 }
-if(isSecureContext&&globalThis.crypto?.subtle)restoreGuestSession();
+if(isSecureContext&&globalThis.crypto?.subtle){if(!restoreNearbyAction()){restoreGuestSession();if(isNative)setTimeout(()=>{if(!me&&!$('setup').hidden)scanNearby()},400)}}
 document.addEventListener('visibilitychange',checkGuestConnection);
+window.addEventListener('focus',()=>{if($('setup')&&!$('setup').hidden)renderTrustedHosts().catch(()=>{})});
 window.addEventListener('pageshow',checkGuestConnection);
 window.addEventListener('online',checkGuestConnection);
 setInterval(checkGuestConnection,20000);

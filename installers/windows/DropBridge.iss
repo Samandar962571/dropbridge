@@ -60,6 +60,17 @@ Source: "..\..\dist\DropBridge\*"; DestDir: "{app}"; Flags: ignoreversion recurs
 Name: "{group}\DropBridge"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{group}\Uninstall DropBridge"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\DropBridge"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+; Classic Windows Explorer multi-file Send To action, per-user and no elevation.
+Name: "{usersendto}\DropBridge"; Filename: "{app}\{#AppExe}"; Parameters: "--share --"; WorkingDir: "{app}"
+
+[Registry]
+; Classic static Explorer verb (Windows 11: Show more options). Quoted executable
+; and argument avoid shell expansion. Each invocation is queued to the same app.
+Root: HKCU; Subkey: "Software\Classes\*\shell\DropBridge.Share"; ValueType: string; ValueName: ""; ValueData: "Share with DropBridge"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\DropBridge.Share"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe},0"
+Root: HKCU; Subkey: "Software\Classes\*\shell\DropBridge.Share"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Document"
+Root: HKCU; Subkey: "Software\Classes\*\shell\DropBridge.Share\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" --share -- ""%1"""
+
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch DropBridge"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent unchecked

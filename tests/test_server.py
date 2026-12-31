@@ -1,16 +1,19 @@
-import asyncio, json, hashlib, unittest, sys
+import asyncio, base64, json, hashlib, unittest, sys
+from cryptography.hazmat.primitives import hashes,serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from xml.etree import ElementTree
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import WSServerHandshakeError, WSMsgType
-from server import make_app, ROOMS, BINARY_MAX, BytePacer, SHORT_CODES, SHORT_ATTEMPTS, MIB, short_attempt
+from server import make_app, ROOMS, BINARY_MAX, BytePacer, SHORT_CODES, SHORT_ATTEMPTS, TRUSTED_ROUTES, TRUSTED_ATTEMPTS, MIB, short_attempt, trusted_attempt
 from unittest.mock import patch
 import time
 
 class RoomTests(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
-  SHORT_ATTEMPTS.clear()
+  SHORT_ATTEMPTS.clear();TRUSTED_ATTEMPTS.clear()
   self.client=TestClient(TestServer(make_app()));await self.client.start_server()
   self.origin=str(self.client.make_url('/')).rstrip('/')
   self.sockets=[]
@@ -61,7 +64,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   old=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(old)
   await old.send_json({'t':'create','room':'e'*64,'name':'old'})
   self.assertIn('Refresh',(await self.message(old,'error'))['message'])
-  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'2.1.0')
+  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'2.2.3')
   r=await self.client.get('/config');self.assertEqual((await r.json())['relayFileLimit'],50*MIB)
   r=await self.client.get('/');self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
   self.assertEqual(r.headers['Cache-Control'],'no-store')
@@ -258,6 +261,66 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await self.message(h,'roster');await self.message(legacy,'roster')
   await legacy.close();await self.message(h,'roster')
   self.assertFalse(ROOMS[room]['away'])
+
+ async def test_trusted_pin_requires_handle_stable_signature_pin_and_fresh_challenge(self):
+  def b64(raw):return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+  def pub(key):return b64(key.public_key().public_bytes(serialization.Encoding.X962,serialization.PublicFormat.UncompressedPoint))
+  def sig(key,c):
+   message=("DropBridge/device/v1|"+c["room"]+"|"+c["guest"]+"|"+c["host"]+"|"+c["nonce"]+"|short|"+c["pair"]).encode()
+   r,s=decode_dss_signature(key.sign(message,ec.ECDSA(hashes.SHA256())))
+   return b64(r.to_bytes(32,"big")+s.to_bytes(32,"big"))
+  stable=ec.generate_private_key(ec.SECP256R1());attacker=ec.generate_private_key(ec.SECP256R1());ephemeral=pub(ec.generate_private_key(ec.SECP256R1()))
+  handle='9'*64;room='5'*64;h=await self.socket('create',room,'Host');hid=(await self.message(h,'welcome'))['id'];await self.message(h,'roster')
+  await h.send_json({'t':'trusted-register','payload':{'pairs':[{'handle':handle,'guestPub':pub(stable)}]}})
+  pin=(await self.message(h,'trusted-pin'))['pin']
+  await h.send_json({'t':'short-create'});invite=await self.message(h,'short-code')
+  self.assertIn(handle,TRUSTED_ROUTES)
+  async def challenge(hdl,attempt_pin):
+   socket=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(socket)
+   await socket.send_json({'t':'join-trusted','v':4,'handle':hdl,'pin':attempt_pin,'pub':ephemeral,'name':'Guest','resume':True})
+   c=await self.message(socket,'trusted-challenge');self.assertEqual(set(c),{'t','challenge'})
+   self.assertEqual(c['challenge']['room'],hdl);self.assertNotIn(room,json.dumps(c))
+   return socket,c['challenge']
+  async def reject(hdl,attempt_pin,key,replay=None):
+   socket,c=await challenge(hdl,attempt_pin);await socket.send_json({'t':'trusted-auth','signature':replay or sig(key,c)})
+   self.assertIn('unavailable',(await self.message(socket,'error'))['message'])
+   return sig(key,c)
+  wrong_pin='0000' if pin!='0000' else '0001'
+  old=await reject(handle,wrong_pin,stable)
+  await reject(handle,pin,attacker)
+  await reject(handle,pin,stable,replay=old)
+  await reject('8'*64,pin,stable)
+  self.assertIn((invite['code'],invite['pin']),SHORT_CODES)
+  g,c=await challenge(handle,pin);await g.send_json({'t':'trusted-auth','signature':sig(stable,c)})
+  pending=await self.message(g,'pending');self.assertTrue(pending['trusted']);self.assertEqual(pending['room'],room)
+  request=await self.message(h,'request');self.assertTrue(request['trusted']);self.assertEqual(request['handle'],handle)
+  self.assertEqual(request['devicePub'],pub(stable));self.assertEqual(request['pub'],ephemeral)
+  self.assertIn((invite['code'],invite['pin']),SHORT_CODES) # trusted PIN never consumes manual code
+  await g.send_json({'t':'relay','to':hid,'payload':'not approved'})
+  await h.send_json({'t':'approve','to':pending['id']})
+  with self.assertRaises(asyncio.TimeoutError):await g.receive(timeout=.1)
+  await h.send_json({'t':'deny','to':pending['id']});await self.message(g,'ended');await self.message(h,'roster')
+  # Same dedicated PIN can serve another remembered guest without regeneration.
+  other=ec.generate_private_key(ec.SECP256R1());other_handle='7'*64
+  await h.send_json({'t':'trusted-register','payload':{'pairs':[{'handle':handle,'guestPub':pub(stable)},{'handle':other_handle,'guestPub':pub(other)}]}})
+  self.assertEqual((await self.message(h,'trusted-pin'))['pin'],pin)
+  other_guest,c=await challenge(other_handle,pin);await other_guest.send_json({'t':'trusted-auth','signature':sig(other,c)})
+  other_pending=await self.message(other_guest,'pending');await self.message(h,'request')
+  await h.send_json({'t':'deny','to':other_pending['id']});await self.message(other_guest,'ended');await self.message(h,'roster')
+  # Rotation changes the dedicated PIN without changing registered identities.
+  await h.send_json({'t':'trusted-pin-rotate'});changed=(await self.message(h,'trusted-pin'))['pin'];self.assertNotEqual(changed,pin)
+  await reject(handle,pin,stable)
+  await h.send_json({'t':'trusted-register','payload':{'pairs':[]}})
+  self.assertEqual((await self.message(h,'trusted-pin'))['pin'],changed)
+  self.assertNotIn(handle,TRUSTED_ROUTES)
+  await reject(handle,changed,stable)
+  await h.send_json({'t':'trusted-register','payload':{'pairs':[{'handle':handle,'guestPub':pub(stable)}]}})
+  await self.message(h,'trusted-pin');self.assertIn(handle,TRUSTED_ROUTES)
+  await h.send_json({'t':'leave'})
+  for _ in range(100):
+   if handle not in TRUSTED_ROUTES:break
+   await asyncio.sleep(.01)
+  self.assertNotIn(handle,TRUSTED_ROUTES)
 
  async def test_relay_paces_without_dropping(self):
   room='d'*64;h=await self.socket('create',room,'Host')

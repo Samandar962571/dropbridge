@@ -12,3 +12,10 @@ export async function prepareDirectBatch(file, seq, capacity, encrypt) {
     return encrypt(n, new Uint8Array(await file.slice(offset, offset+CHUNK_SIZE).arrayBuffer()));
   }));
 }
+
+// Auto-send may not silently widen the target list. The selected snapshot
+// must consist entirely of explicitly selected, authenticated current peers.
+export function eligibleAutoTargets(selected, explicit, current, allowSole=false) {
+  const sole=allowSole&&selected.length===1&&[...current.values()].filter(p=>p.key).length===1;
+  return selected.length && selected.every(p=>p?.key&&current.get(p.id)===p&&(sole||explicit.has(p.id))) ? selected.slice() : [];
+}

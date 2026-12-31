@@ -1,0 +1,30 @@
+<resources>
+    <style name="Theme.DropBridge" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#FF9BBB</item>
+        <item name="colorAccent">#2466C3</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#FFF7D6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#FFF7D6</item>
+    </style>
+    <style name="Theme.DropBridge.Dialog.Light" parent="Theme.AppCompat.Light.Dialog.Alert">
+        <item name="colorAccent">#272727</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#111111</item>
+        <item name="android:textColorSecondary">#414141</item>
+    </style>
+    <style name="Theme.DropBridge.Dialog.Dark" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="colorAccent">#F1E0FF</item>
+        <item name="android:colorBackground">#2A2538</item>
+        <item name="android:textColorPrimary">#FFF7D6</item>
+        <item name="android:textColorSecondary">#DDD5E7</item>
+    </style>
+    <style name="Theme.DropBridge.Dialog.Indigo" parent="Theme.DropBridge.Dialog.Light">
+        <item name="colorAccent">#343D86</item>
+        <item name="android:textColorPrimary">#151B4D</item>
+        <item name="android:textColorSecondary">#383C65</item>
+    </style>
+    <style name="Theme.DropBridge.Dialog.Mint" parent="Theme.DropBridge.Dialog.Light"><item name="colorAccent">#185C4C</item></style>
+    <style name="Theme.DropBridge.Dialog.Sunset" parent="Theme.DropBridge.Dialog.Light"><item name="colorAccent">#813747</item></style>
+    <style name="Theme.DropBridge.Dialog.Mono" parent="Theme.DropBridge.Dialog.Light"><item name="colorAccent">#333333</item></style>
+</resources>

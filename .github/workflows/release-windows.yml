@@ -1,4 +1,4 @@
-name: Publish Windows release
+name: Publish DropBridge release
 on:
   push:
     branches: [main]
@@ -55,8 +55,19 @@ jobs:
     needs: validate
     if: needs.validate.outputs.publish == 'true'
     uses: ./.github/workflows/windows-desktop.yml
+  android:
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
+    uses: ./.github/workflows/android.yml
+    with:
+      release_assets: true
+    secrets:
+      DROPBRIDGE_ANDROID_KEYSTORE_B64: ${{ secrets.DROPBRIDGE_ANDROID_KEYSTORE_B64 }}
+      DROPBRIDGE_ANDROID_STORE_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_STORE_PASSWORD }}
+      DROPBRIDGE_ANDROID_KEY_ALIAS: ${{ secrets.DROPBRIDGE_ANDROID_KEY_ALIAS }}
+      DROPBRIDGE_ANDROID_KEY_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_KEY_PASSWORD }}
   publish:
-    needs: [validate, regression, windows]
+    needs: [validate, regression, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,16 +84,35 @@ jobs:
         with:
           name: DropBridge-Windows-Setup
           path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: DropBridge-Android-APK
+          path: release
       - name: Verify and publish tested artifacts
         shell: bash
         run: |
           set -euo pipefail
           cd release
-          # Explicitly check expected asset names and both checksums before publishing.
+          # Explicitly check expected asset names and all checksums before publishing.
           test -s DropBridge-Setup-x64.exe
           test -s DropBridge-Portable-x64.zip
           test -s SHA256SUMS.txt
+          if [[ -s DropBridge-Android.apk && ! -e DropBridge-Android-preview.apk ]]; then
+            ANDROID_APK=DropBridge-Android.apk
+          elif [[ -s DropBridge-Android-preview.apk && ! -e DropBridge-Android.apk ]]; then
+            ANDROID_APK=DropBridge-Android-preview.apk
+            [[ "$VERSION" == *-* ]] || { echo 'Stable release requires the private Android signing secrets.'; exit 1; }
+          else
+            echo 'Expected exactly one tested Android APK.'
+            exit 1
+          fi
+          test -s ANDROID-SHA256SUMS.txt
           tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
+          sha256sum --check --strict ANDROID-SHA256SUMS.txt
+          # Keep one checksum manifest for the combined Windows and Android release.
+          tr -d '\r' < SHA256SUMS.txt > SHA256SUMS.normalized
+          cat ANDROID-SHA256SUMS.txt >> SHA256SUMS.normalized
+          mv SHA256SUMS.normalized SHA256SUMS.txt
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo 'A release with this tag already exists; leaving its published assets untouched.'
             exit 0
@@ -97,14 +127,34 @@ jobs:
             target=(--target "$release_sha")
           fi
           maturity=(--latest)
-          if [[ "$VERSION" == *-* ]]; then maturity=(--prerelease --latest=false); fi
+          if [[ "$VERSION" == *-* || "$ANDROID_APK" == DropBridge-Android-preview.apk ]]; then
+            maturity=(--prerelease --latest=false)
+          fi
           cat > release-notes.md <<'NOTES'
           Download **DropBridge-Setup-x64.exe** on 64-bit Windows 10/11 (Intel/AMD), run the setup wizard, choose the installation folder, and optionally add a desktop shortcut. Python and app dependencies are bundled. If Microsoft Edge WebView2 Runtime is missing, setup automatically installs it using the bundled signed Microsoft bootstrapper (internet required for that prerequisite only).
 
-          Portable ZIP is optional: extract the entire folder before launching DropBridge.exe. It requires an existing WebView2 Runtime. SHA256SUMS.txt provides integrity checks for both downloads.
+          Portable ZIP is optional: extract the entire folder before launching DropBridge.exe. It requires an existing WebView2 Runtime. SHA256SUMS.txt provides integrity checks for all downloads.
 
           No paid hosting or dependency installation is required to use local Windows-to-Windows sharing. Install is per-user; update/uninstall preserves trusted-device identity and settings. To upgrade, quit the running DropBridge tray app and run the new setup. This open-source setup is not Authenticode-signed; verify its checksum and only download from this project's official GitHub Releases.
+
+          ### What's new in DropBridge V2.2.3
+          - Native Android QR scanner, Android Share menu integration, file and text transfers, and explicit in-focus clipboard sharing/copying. Android restricts background clipboard access; no always-on silent monitoring.
+          - Remembered-device identity checks with a reusable, rotatable trusted PIN, separate from one-time invitations. Previously unknown devices still require approval and identity confirmation.
+          - Nearby offline Android hotspot hosting with a Wi-Fi permissions fallback and private-LAN pairing for Windows/Android devices, plus persistent device names and a saved-file inbox.
+          - Six Toss-style appearance themes, centered Android Scan QR shortcut, bulk ZIP export of completed received files, and improved Windows Explorer Share.
+          - Optional pop notification sound and local-first encrypted WebRTC data channels with a bounded encrypted relay fallback when a direct route is unavailable.
+
+          Physical hotspot connectivity depends on Android version, Wi-Fi permissions, hardware, client isolation and the actual network. Native Android-to-Windows LAN and hotspot testing on real devices is still recommended; browser-only offline LAN pairing is limited by browser secure-context requirements.
           NOTES
+          if [[ "$ANDROID_APK" == DropBridge-Android-preview.apk ]]; then
+            cat >> release-notes.md <<'NOTES'
+          **Android debug preview (Android 8 or newer):** download DropBridge-Android-preview.apk and install it from this official prerelease. This is a debug-signed testing APK, not a Play Store or production-signed app. A later build with a different signing certificate may require uninstalling this preview first; that removes its app data and trust settings. Treat clipboard/file-sharing permissions with care and only pair trusted devices.
+          NOTES
+          else
+            cat >> release-notes.md <<'NOTES'
+          **Android (Android 8 or newer):** download DropBridge-Android.apk and install it from this official release. It is signed with the project's private Android release certificate. Android can update an existing installation signed by that same certificate when the version increases. An earlier debug build is not upgrade-compatible; uninstall it if necessary, which removes that test installation's app data.
+          NOTES
+          fi
           gh release create "$TAG" "${target[@]}" "${maturity[@]}" \
-            --title "DropBridge $VERSION for Windows" --notes-file release-notes.md \
-            release/DropBridge-Setup-x64.exe release/DropBridge-Portable-x64.zip release/SHA256SUMS.txt
+            --title "DropBridge $VERSION (Windows + Android)" --notes-file release-notes.md \
+            release/DropBridge-Setup-x64.exe release/DropBridge-Portable-x64.zip "release/$ANDROID_APK" release/SHA256SUMS.txt

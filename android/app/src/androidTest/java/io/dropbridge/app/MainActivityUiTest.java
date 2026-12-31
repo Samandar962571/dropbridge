@@ -50,6 +50,8 @@ public class MainActivityUiTest {
     @Test public void nativeHomeLauncherShowsActualPairingAndStorageControls(){
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(activity->{
+                assertEquals("Launcher action must remain matchable by ActivityScenario",
+                        Intent.ACTION_MAIN,activity.getIntent().getAction());
                 View root=activity.getWindow().getDecorView();
                 assertTrue(containsText(root,"DropBridge"));
                 assertNotNull(byDescription(root,"Settings"));
@@ -144,6 +146,7 @@ public class MainActivityUiTest {
         intent.putExtra(Intent.EXTRA_TEXT,"Native share intent test text");
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(intent)){
             scenario.onActivity(activity->{
+                assertEquals("Share action must remain matchable",Intent.ACTION_SEND,activity.getIntent().getAction());
                 View root=activity.getWindow().getDecorView();
                 assertTrue(containsText(root,"Queued share"));
                 assertTrue(containsText(root,"Scan receiver QR"));

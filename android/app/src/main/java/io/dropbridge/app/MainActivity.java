@@ -217,7 +217,10 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             }
         });
         session.attach(this);
-        onExternalIntent(getIntent());
+        // Keep the original Intent intact: ActivityScenario and Android use its
+        // action/data to identify this Activity. A restored instance must not
+        // replay an already handled share or invitation.
+        if (state == null) onExternalIntent(getIntent());
     }
 
     private String defaultDeviceName() {
@@ -389,8 +392,8 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             if (intent.getClipData() != null) addClipUris(intent.getClipData());
             shareIncoming();
         }
-        // Do not accidentally replay a share or invitation on configuration changes.
-        intent.setData(null); intent.setAction(null);
+        // Do not mutate the Activity's Intent. Recreation is handled by the
+        // saved-state guard in onCreate; onNewIntent handles new deliveries.
     }
     private void addClipUris(ClipData clip) {
         for (int i = 0; i < clip.getItemCount(); i++) addSharedUri(clip.getItemAt(i).getUri());

@@ -6,11 +6,12 @@ import os
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp import ClientSession
-from desktop.external_share import PendingShares, MAX_RANGE, valid_local_path, entry_lstat, file_signature
+from desktop.external_share import PendingShares, MAX_RANGE, valid_local_path, entry_lstat, file_signature, safe_rejection_reason
 from desktop.clipboard import Clipboard
 from desktop.proxy import create_app, bind
 
@@ -21,6 +22,21 @@ class NoClipboard:
 
 
 class PendingShareTests(unittest.TestCase):
+    def test_diagnostics_never_expose_paths(self):
+        self.assertEqual(safe_rejection_reason(ValueError('File redirected')), 'File redirected')
+        self.assertNotIn('private', safe_rejection_reason(ValueError('private path')))
+        self.assertNotIn('private', safe_rejection_reason(OSError(13, 'private path')))
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / 'private'
+            folder.mkdir()
+            shares = PendingShares(diagnostics=True)
+            try:
+                with patch('desktop.external_share.archive_folder', side_effect=ValueError('File redirected')):
+                    self.assertEqual(shares.enqueue([str(folder)]), {'accepted': 0, 'rejected': 1})
+                self.assertEqual(shares.last_rejection, 'File redirected')
+            finally:
+                shares.close()
+
     def test_windows_entry_uses_uncached_identity_without_following_links(self):
         # Windows DirEntry.stat() omits file IDs; simulate that behavior on
         # every platform so archive traversal cannot regress unnoticed.

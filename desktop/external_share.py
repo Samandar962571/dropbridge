@@ -227,9 +227,27 @@ def archive_folder(path, expected, limit):
             os.close(root_fd)
 
 
+_SAFE_REJECTION_REASONS = frozenset({
+    'Unsafe archive name', 'File changed', 'File redirected', 'Folder changed',
+    'Folder exceeds archive limits', 'Folder exceeds archive limit', 'Folder too deep',
+    'Folder contains unsupported entries', 'Invalid folder', 'Folder redirected',
+})
+
+
+def safe_rejection_reason(exc):
+    # Do not log selected paths, file names, or arbitrary OS error text.
+    if isinstance(exc, OSError):
+        return f"OS error (errno={exc.errno}, winerror={getattr(exc, 'winerror', None)})"
+    if type(exc) is ValueError and len(exc.args) == 1 and isinstance(exc.args[0], str) and exc.args[0] in _SAFE_REJECTION_REASONS:
+        return exc.args[0]
+    return type(exc).__name__
+
+
 class PendingShares:
     """Open file handles and temporary folder ZIP snapshots; no path disclosure."""
-    def __init__(self, *, max_files=MAX_FILES, max_file=MAX_FILE, max_total=MAX_TOTAL, ttl=IDLE_SECONDS, clock=time.monotonic):
+    def __init__(self, *, max_files=MAX_FILES, max_file=MAX_FILE, max_total=MAX_TOTAL, ttl=IDLE_SECONDS, clock=time.monotonic, diagnostics=False):
+        self.diagnostics = diagnostics
+        self.last_rejection = None
         self.max_files, self.max_file, self.max_total, self.ttl = max_files, max_file, max_total, ttl
         self.clock = clock
         self._entries = {}
@@ -289,7 +307,9 @@ class PendingShares:
                                           'signature': sig, 'source_signature': source_sig, 'touched': self.clock()}
                     opened = None
                     accepted += 1
-                except (OSError, ValueError, zipfile.LargeZipFile, UnicodeError):
+                except (OSError, ValueError, zipfile.LargeZipFile, UnicodeError) as exc:
+                    if self.diagnostics:
+                        self.last_rejection = safe_rejection_reason(exc)
                     rejected += 1
                 finally:
                     if opened is not None:

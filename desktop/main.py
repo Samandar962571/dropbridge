@@ -103,7 +103,7 @@ def self_test(path, stage=lambda message: None):
     stage("Start local Explorer sharing pipe")
     with tempfile.TemporaryDirectory() as d:
         sample=pathlib.Path(d)/"selected file.txt";sample.write_bytes(b"dropbridge")
-        shares=PendingShares();wakeup=threading.Event()
+        shares=PendingShares(diagnostics=True);wakeup=threading.Event()
         ipc=WindowsShareListener(shares,wakeup.set)
         try:
             ipc.start()
@@ -119,7 +119,7 @@ def self_test(path, stage=lambda message: None):
             stage("Test folder handoff over Windows pipe")
             result=handoff_windows([str(folder)])
             if result!={"accepted":1,"rejected":0}:
-                raise AssertionError(f"Folder handoff rejected: {result}")
+                raise AssertionError(f"Folder handoff rejected: {result}; reason={shares.last_rejection or 'unavailable'}")
             if not wakeup.wait(2):
                 raise AssertionError("Folder handoff notification missing")
             item=next(e for e in shares.list()["files"] if e["name"]=="selected folder.zip")

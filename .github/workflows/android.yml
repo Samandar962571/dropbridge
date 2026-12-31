@@ -137,9 +137,20 @@ jobs:
           bounded 720s sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
           echo 'Creating AVD'
           printf 'no\n' | bounded 120s avdmanager create avd -n dropbridge_ci -k 'system-images;android-35;google_apis;x86_64' --force
+          # sdkmanager installs this under ANDROID_HOME; it need not be on PATH.
+          emu_bin="${ANDROID_HOME:?ANDROID_HOME is required}/emulator/emulator"
+          if [[ ! -x "$emu_bin" ]]; then
+            echo "::error::Android emulator executable missing: $emu_bin"
+            exit 1
+          fi
           echo 'Starting emulator'
-          emulator -avd dropbridge_ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$emu_log" 2>&1 &
+          "$emu_bin" -avd dropbridge_ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$emu_log" 2>&1 &
           emu_pid=$!
+          sleep 2
+          if ! kill -0 "$emu_pid" 2>/dev/null; then
+            echo '::error::Emulator exited before boot'
+            exit 1
+          fi
           bounded 180s adb wait-for-device
           bounded 180s bash -c 'until [[ "$(timeout 10s adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 5; done'
           bounded 20s adb shell input keyevent 82

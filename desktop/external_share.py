@@ -52,6 +52,16 @@ def ordinary_directory(st):
     return stat.S_ISDIR(st.st_mode) and not is_reparse(st)
 
 
+def entry_lstat(entry, path, *, windows):
+    """Use full file IDs for comparisons with fstat/lstat on Windows.
+
+    Windows DirEntry.stat() returns zero st_dev/st_ino/st_nlink, even
+    for normal files. Comparing that cached result to a handle's real
+    identity rejects every nested entry. lstat keeps links un-followed.
+    """
+    return path.lstat() if windows else entry.stat(follow_symlinks=False)
+
+
 def safe_zip_component(name):
     # Relative portable names only; a ZIP made on POSIX may be extracted on
     # Windows. Reject rather than silently merge/rename an unsafe component.
@@ -135,7 +145,7 @@ def archive_folder(path, expected, limit):
                     component = safe_zip_component(entry.name)
                     child = directory / component
                     name = relative + '/' + component
-                    before = entry.stat(follow_symlinks=False)
+                    before = entry_lstat(entry, child, windows=os.name == 'nt')
                     if ordinary_directory(before):
                         child_fd = None
                         if fd is not None:

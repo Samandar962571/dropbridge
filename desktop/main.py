@@ -117,7 +117,11 @@ def self_test(path, stage=lambda message: None):
             (folder/"nested").mkdir();(folder/"nested"/"test.txt").write_bytes(b"folder content")
             wakeup.clear()
             stage("Test folder handoff over Windows pipe")
-            assert handoff_windows([str(folder)])=={"accepted":1,"rejected":0} and wakeup.wait(2)
+            result=handoff_windows([str(folder)])
+            if result!={"accepted":1,"rejected":0}:
+                raise AssertionError(f"Folder handoff rejected: {result}")
+            if not wakeup.wait(2):
+                raise AssertionError("Folder handoff notification missing")
             item=next(e for e in shares.list()["files"] if e["name"]=="selected folder.zip")
             payload=shares.read_range(item["id"],0,item["size"]-1)[0]
             with zipfile.ZipFile(io.BytesIO(payload)) as zipped:

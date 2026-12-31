@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp import ClientSession
-from desktop.external_share import PendingShares, MAX_RANGE, valid_local_path
+from desktop.external_share import PendingShares, MAX_RANGE, valid_local_path, entry_lstat, file_signature
 from desktop.clipboard import Clipboard
 from desktop.proxy import create_app, bind
 
@@ -21,6 +21,22 @@ class NoClipboard:
 
 
 class PendingShareTests(unittest.TestCase):
+    def test_windows_entry_uses_uncached_identity_without_following_links(self):
+        # Windows DirEntry.stat() omits file IDs; simulate that behavior on
+        # every platform so archive traversal cannot regress unnoticed.
+        class CachedEntry:
+            def stat(self, **kwargs):
+                raise AssertionError("Windows must not use cached DirEntry.stat")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'nested'
+            path.mkdir()
+            self.assertEqual(file_signature(entry_lstat(CachedEntry(), path, windows=True)),
+                             file_signature(path.lstat()))
+            with os.scandir(d) as entries:
+                entry = next(entries)
+                self.assertEqual(file_signature(entry_lstat(entry, path, windows=False)),
+                                 file_signature(path.lstat()))
+
     def test_no_path_exposure_and_exact_ranges(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)/'private example ü.txt'

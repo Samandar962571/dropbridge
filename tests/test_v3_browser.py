@@ -16,6 +16,8 @@ try:
         errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto(f'http://127.0.0.1:{port}/')
         page.locator('#guide-open').click()
+        # The guide is loaded asynchronously before the dialog opens.
+        page.locator('#feature-guide-dialog').wait_for(state='visible')
         assert page.locator('#guide-language').input_value()=='hinglish'
         for lang in ['en','hi','es','fr','ar','hinglish']:
             page.locator('#guide-language').select_option(lang)

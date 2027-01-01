@@ -1,5 +1,5 @@
 """Real Chromium regression. Default demands WebRTC direct; relay-only for restricted networks."""
-from ui_helpers import open_join,join_room
+from ui_helpers import open_join,join_room,mock_save_dialog
 import os, subprocess, sys, time, urllib.request, hashlib, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -17,6 +17,9 @@ def create_peer(browser,label,mobile=False,relay=False,disk=False):
  c=browser.new_context(viewport={'width':390 if mobile else 1240,'height':844 if mobile else 850},is_mobile=mobile,has_touch=mobile,permissions=['clipboard-read','clipboard-write'],accept_downloads=True)
  if relay:c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
  if mobile:c.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+ # Desktop headless Chromium cannot display the OS save dialog. Exercise
+ # the same writer and exact downloaded bytes with a simulated picker.
+ if not mobile and not disk:mock_save_dialog(c)
  c.add_init_script('''(() => {
  const patch=(proto,prefix)=>{const original=proto.send;proto.send=function(value){
   const bytes=value instanceof ArrayBuffer?new Uint8Array(value):ArrayBuffer.isView(value)?new Uint8Array(value.buffer,value.byteOffset,value.byteLength):null;

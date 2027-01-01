@@ -1,4 +1,5 @@
 """Real Chromium simulates mobile socket loss, background return and tab reload."""
+from ui_helpers import open_join,join_room,mock_save_dialog
 import json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
@@ -30,7 +31,9 @@ try:
   browser=pw.chromium.launch(executable_path=os.environ.get('DROPBRIDGE_CHROMIUM') or None,headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'])
   errors=[]
   host_ctx=browser.new_context(viewport={'width':1280,'height':900},permissions=['clipboard-read','clipboard-write'])
+  mock_save_dialog(host_ctx)
   phone_ctx=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,permissions=['clipboard-read','clipboard-write'])
+  mock_save_dialog(phone_ctx)
   for ctx in (host_ctx,phone_ctx):ctx.add_init_script("""(()=>{
     Object.defineProperty(window,'RTCPeerConnection',{value:undefined});
     const Actual=window.WebSocket;
@@ -42,7 +45,7 @@ try:
   tab(h,'devices');h.locator('#copy-invite').click();link=h.evaluate('navigator.clipboard.readText()')
   p.goto(link);p.locator('#device').fill('Phone')
   p.locator('#remember-join').check()
-  p.locator('#join').click()
+  join_room(p)
   h.locator('#requests .request').filter(has_text='Phone').get_by_role('button',name='Approve',exact=True).click()
   p.locator('#room').wait_for();wait_ready(p);wait_ready(h)
   # Host explicitly remembers the verified in-room sender. Guest already

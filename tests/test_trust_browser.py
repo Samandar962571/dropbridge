@@ -1,4 +1,5 @@
 """Browser/native-host remembered-device integration, isolated loopback."""
+from ui_helpers import open_join,join_room,mock_save_dialog
 import asyncio, os, sys, subprocess, time, threading, tempfile, urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -27,12 +28,12 @@ try:
     except Exception:time.sleep(.1)
  else:raise RuntimeError("upstream unavailable")
  import json
- config=json.load(urllib.request.urlopen(UPSTREAM+"/config"));assert config["stun"]=="" and config["relayFileLimit"]==256*1024*1024
+ config=json.load(urllib.request.urlopen(UPSTREAM+"/config"));assert config["stun"]=="" and config["relayFileLimit"]==1024*1024*1024
  thread=threading.Thread(target=serve,daemon=True);thread.start();assert ready.wait(10)
  with sync_playwright() as pw:
     b=pw.chromium.launch(executable_path=os.environ.get("DROPBRIDGE_CHROMIUM") or None,headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
     def context():
-        c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True);c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})");return c
+        c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True);mock_save_dialog(c);c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})");return c
     h=context().new_page();h.goto(store["url"]);h.locator("#device").fill("Native host")
     h.locator("#create").click();h.locator("#copy-invite").click()
     for _ in range(40):
@@ -43,7 +44,7 @@ try:
     def request(page,remember=True):
        page.goto(UPSTREAM);page.locator("#device").fill("Guest")
        if remember:page.locator("#remember-join").check()
-       page.locator("#code").fill(invite);page.locator("#join").click()
+       open_join(page);page.locator('#code').fill(invite);join_room(page)
     request(g)
     h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
     assert not g.locator("#room").is_visible()
@@ -118,7 +119,7 @@ try:
     h.locator("#short-pair-details").wait_for()
     short=h.locator("#short-pair-code").inner_text();pin=h.locator("#short-pair-pin").inner_text()
     g.goto(UPSTREAM);g.locator("#device").fill("Guest");g.locator("#remember-join").check()
-    g.locator("#code").fill(short);g.locator("#pair-pin").fill(pin);g.locator("#join").click()
+    open_join(g);g.locator('#code').fill(short);g.locator("#pair-pin").fill(pin);join_room(g)
     h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
     host_sas=h.locator("#requests .pair-code");guest_sas=g.locator("#pair-confirm .pair-code")
     guest_sas.wait_for();assert host_sas.inner_text()==guest_sas.inner_text()
@@ -132,7 +133,7 @@ try:
     h.locator("#short-pair-generate").click();h.locator("#short-pair-details").wait_for()
     short=h.locator("#short-pair-code").inner_text();pin=h.locator("#short-pair-pin").inner_text()
     g.goto(UPSTREAM);g.locator("#device").fill("Guest");g.locator("#remember-join").check()
-    g.locator("#code").fill(short);g.locator("#pair-pin").fill(pin);g.locator("#join").click()
+    open_join(g);g.locator('#code').fill(short);g.locator("#pair-pin").fill(pin);join_room(g)
     h.get_by_role("button",name="Waiting for verification",exact=False).wait_for(timeout=20000)
     assert not g.locator("#room").is_visible()
     assert h.locator("#requests .pair-code").inner_text()==g.locator("#pair-confirm .pair-code").inner_text()
@@ -144,7 +145,7 @@ try:
     n=context().new_page();native_url=store["apps"][1][1]
     def native_request():
         n.goto(native_url);n.locator("#device").fill("Native guest");n.locator("#remember-join").check()
-        n.locator("#code").fill(invite);n.locator("#join").click()
+        open_join(n);n.locator('#code').fill(invite);join_room(n)
     native_request()
     h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
     h.get_by_role("button",name="Approve & remember").click();n.locator("#room").wait_for()

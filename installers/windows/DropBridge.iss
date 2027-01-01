@@ -73,11 +73,18 @@ Root: HKCU; Subkey: "Software\Classes\*\shell\DropBridge.Share\command"; ValueTy
 
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Launch DropBridge"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\{#AppExe}"; Description: "Launch DropBridge"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent unchecked; Check: not IsDropBridgeUpdate
+Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Flags: nowait; Check: IsDropBridgeUpdate
 
 [Code]
 const
   RuntimeKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function IsDropBridgeUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:DROPBRIDGERESTART|0}') = '1';
+end;
+
 
 function RuntimeVersionPresent(RootKey: Integer): Boolean;
 var
@@ -126,5 +133,44 @@ begin
     end;
   finally
     WizardForm.StatusLabel.Caption := RuntimeStatus;
+  end;
+end;
+
+{ The download folder is distinct from the application installation directory. }
+var
+  SaveModePage: TInputOptionWizardPage;
+  SaveFolderPage: TInputDirWizardPage;
+
+procedure InitializeWizard;
+begin
+  SaveModePage := CreateInputOptionPage(wpSelectDir, 'Received files',
+    'Choose a default save location', 'You can change this later in Transfers.', True, False);
+  SaveModePage.Add('Always ask where to save');
+  SaveModePage.Add('Use a custom folder');
+  SaveModePage.SelectedValueIndex := 0;
+  SaveFolderPage := CreateInputDirPage(SaveModePage.ID, 'Download folder',
+    'Choose where received files are saved', 'This is separate from the application folder.',
+    False, '');
+  SaveFolderPage.Add('Received files folder:');
+  SaveFolderPage.Values[0] := ExpandConstant('{userdocs}\DropBridge');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = SaveFolderPage.ID) and (SaveModePage.SelectedValueIndex = 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var Folder: String;
+begin
+  if CurStep = ssPostInstall then begin
+    Folder := '';
+    if SaveModePage.SelectedValueIndex = 1 then begin
+      Folder := Trim(SaveFolderPage.Values[0]);
+      if (Folder = '') or not ForceDirectories(Folder) then
+        RaiseException('Could not create the received-files folder. Change it in DropBridge Transfers.');
+    end;
+    { One-time handoff. The app consumes this value on next launch. }
+    RegWriteStringValue(HKCU, 'Software\DropBridge', 'InitialSaveFolder', Folder);
   end;
 end;

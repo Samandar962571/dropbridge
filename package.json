@@ -1,1 +1,9 @@
-{"name":"dropbridge","version":"2.2.3","private":true,"type":"module","scripts":{"test":"node --test tests/crypto.test.mjs tests/network.test.mjs tests/bulk_zip.test.mjs"}}
+{
+  "name": "dropbridge",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/crypto.test.mjs tests/network.test.mjs tests/bulk_zip.test.mjs tests/lan_policy.test.mjs"
+  }
+}

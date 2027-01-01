@@ -36,6 +36,13 @@ def preferred_adapters():
     except OSError:pass
     return sorted(choices,key=lambda x:(x[1]!=route,any(v in x[0].lower() for v in ("virtual","vethernet","vmware","virtualbox","vpn","tunnel","loopback"))))
 
+def auto_candidates(choices):
+    """Don't automatically expose a room on VPN, virtual or link-local adapters."""
+    virtual=("virtual","vethernet","vmware","virtualbox","vpn","tunnel","loopback","tailscale","zerotier")
+    return [(name,address) for name,address in choices
+            if private_ipv4(address) and not address.startswith("169.254.")
+            and not any(word in name.lower() for word in virtual)]
+
 async def first_reachable(*checks):
     """Return on the first successful check; cancel and join leftover probes."""
     tasks={asyncio.create_task(check()) for check in checks}
@@ -79,10 +86,11 @@ async def online_reachable(online_url):
     return await first_reachable(health,edge)
 
 async def select_recommended(online_url,choices,probe=None):
-    """Online signaling supports phones, and WebRTC already tries LAN first."""
-    try:
-        if await (probe() if probe else online_reachable(online_url)):
-            return "online",None,"Online endpoint reachable · local direct preferred per device"
-    except Exception:pass
-    if choices:return "host",choices[0][1],"Online unavailable · offline LAN selected"
-    return "online",None,"No private network detected · retry online when connected"
+    """Prefer a usable private interface; online is the fallback, not a prerequisite.
+
+    Binding is still checked by the caller. Do not auto-host on VPN/virtual
+    adapters or link-local addresses. No internet probe delays local startup.
+    """
+    candidates=auto_candidates(choices)
+    if candidates:return "host",candidates[0][1],"Auto · private LAN preferred"
+    return "online",None,"Auto · online fallback (no usable private LAN)"

@@ -1,4 +1,5 @@
 """Real Chromium: first trust, new host room, PIN rejoin, mutual key proof and revocation."""
+from ui_helpers import open_join,join_room
 import os, subprocess, sys, time, urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
@@ -48,7 +49,7 @@ try:
   assert not g.locator('#remember-join').is_checked()
   g.locator('#settings-open').click();g.locator('#remember-join').check();g.locator('#settings-close').click()
   g.goto(link);g.locator('#device').fill('Phone');assert g.locator('#remember-join').is_checked()
-  g.locator('#join').click();h.get_by_text('Verified device ID',exact=False).wait_for(timeout=15000)
+  join_room(g);h.get_by_text('Verified device ID',exact=False).wait_for(timeout=15000)
   h.get_by_role('button',name='Approve & remember').click()
   g.locator('#room').wait_for();ready(h);ready(g)
   g.get_by_text('Remembered device · auto-accept on',exact=True).wait_for(timeout=15000)

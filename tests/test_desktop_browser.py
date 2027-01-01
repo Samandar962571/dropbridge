@@ -2,16 +2,21 @@
 Tests local trusted pages joining a real protocol-v4 server and sending
 encrypted relay text and files. No public endpoints or physical clipboard.
 """
+from ui_helpers import open_join,join_room,mock_save_dialog
 import asyncio, threading, os, sys, time, subprocess, urllib.request, tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from desktop.clipboard import Clipboard
 from desktop.proxy import create_app,bind
+import desktop.proxy as proxy_module
+# This fixture maps every simulated LAN adapter to its isolated loopback server.
+proxy_module.lan_url=lambda address: f"http://127.0.0.1:{PORT}"
 from desktop.preferences import Preferences
 from desktop.external_share import PendingShares
 from test_desktop import MemoryClipboard
 PORT=18947;UPSTREAM=f"http://127.0.0.1:{PORT}"
+proxy_module.PROJECT_URL=UPSTREAM
 class TestModes:
     # Mode decision/transport behavior is separately unit-tested. This fixture
     # deliberately uses one isolated local server for both UI selections.
@@ -20,6 +25,13 @@ class TestModes:
     async def change_mode(self,mode,address):
         self.preference=mode;self.mode="online" if mode=="auto" else mode
         self.address=address;return UPSTREAM
+    async def prepare_auto_room(self):
+        if self.mode!="host":self.mode="online";self.address=None
+        self.preference="auto"
+        return self.info()
+    async def prepare_online_room(self):
+        self.mode="online";self.address=None
+        return self.info()
 class Proxies:
     def __init__(self):
         self.loop=asyncio.new_event_loop();self.ready=threading.Event()
@@ -51,6 +63,7 @@ try:
         b=pw.chromium.launch(executable_path=os.environ.get("DROPBRIDGE_CHROMIUM") or None,headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
         def page(url,label):
             c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True)
+            mock_save_dialog(c)
             c.add_init_script("""Object.defineProperty(window,'RTCPeerConnection',{value:undefined});
             // Simulate delayed native clipboard permission setup while the JS
             // polling interval runs; pending consent must not be reset.
@@ -72,10 +85,10 @@ try:
             h.wait_for_timeout(100)
         for _ in range(30):
             saved=Preferences(proxy.prefs[0].file.parent)
-            if saved.theme=="dark" and saved.workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True}:break
+            if saved.theme=="dark" and saved.workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True}:break
             h.wait_for_timeout(100)
         assert Preferences(proxy.prefs[0].file.parent).theme=="dark"
-        assert Preferences(proxy.prefs[0].file.parent).workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True}
+        assert Preferences(proxy.prefs[0].file.parent).workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True}
         h.reload();h.locator("#native-identity > summary").click();h.locator("#native-mode-controls").wait_for();h.locator("#native-mode-controls summary").click()
         assert h.locator("html").get_attribute("data-theme")=="dark"
         assert h.locator("#native-theme-select").input_value()=="dark"
@@ -114,6 +127,7 @@ try:
         # Simulate phone camera QR link opening the same public invite endpoint
         # in a fresh mobile browser context (isolated local test server).
         mobile=b.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,user_agent="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+        mock_save_dialog(mobile)
         mobile.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
         m=mobile.new_page();m.goto(invite);m.locator("#invite-banner").wait_for()
         assert m.locator("#code").input_value()==invite.split("#join=")[1]
@@ -190,7 +204,7 @@ try:
         m.locator("#leave").click();m.locator("#setup").wait_for();mobile.close()
         h.locator("#peer-list").get_by_text("Android phone",exact=True).wait_for(state="detached")
         print("QR invite opened by mobile browser, visible join banner, host approval and text: PASS")
-        g.locator("#code").fill(invite);g.locator("#join").click()
+        open_join(g);g.locator('#code').fill(invite);join_room(g)
         h.locator("#requests").get_by_role("button",name="Approve",exact=True).click();g.locator("#room").wait_for()
         h.get_by_text("Encrypted relay ready",exact=True).wait_for();g.get_by_text("Encrypted relay ready",exact=True).wait_for()
         assert not h.locator("#native-send").is_checked() and not g.locator("#native-receive").is_checked()

@@ -12,7 +12,7 @@ class Preferences:
         self.theme="light"
         self.name="".join(c for c in socket.gethostname() if c.isprintable()).strip()[:32] or "My computer"
         self.pair={field:True for field in self.PAIR_FIELDS}
-        self.workspace={"mode":"normal","autoFiles":True,"autoSend":False}
+        self.workspace={"mode":"normal","autoFiles":True,"autoSend":False,"autoTransfers":True,"lanFirst":True}
         try:
             data=json.loads(self.file.read_text(encoding="utf-8"))
             value=data.get("theme")
@@ -24,7 +24,7 @@ class Preferences:
                 if isinstance(value,bool):self.pair[field]=value
             saved=data.get("workspace",{})
             if saved.get("mode") in ("normal","chat","clipboard"):self.workspace["mode"]=saved["mode"]
-            for field in ("autoFiles","autoSend"):
+            for field in ("autoFiles","autoSend","autoTransfers","lanFirst"):
                 if isinstance(saved.get(field),bool):self.workspace[field]=saved[field]
         except (OSError,ValueError,TypeError,AttributeError):pass
 
@@ -60,8 +60,8 @@ class Preferences:
         return dict(self.workspace)
 
     def set_workspace_preferences(self,data):
-        values={field:data[field] for field in ("mode","autoFiles","autoSend") if field in data}
-        if not values or ("mode" in values and values["mode"] not in ("normal","chat","clipboard")) or any(field in values and not isinstance(values[field],bool) for field in ("autoFiles","autoSend")):
+        values={field:data[field] for field in ("mode","autoFiles","autoSend","autoTransfers","lanFirst") if field in data}
+        if not values or ("mode" in values and values["mode"] not in ("normal","chat","clipboard")) or any(field in values and not isinstance(values[field],bool) for field in ("autoFiles","autoSend","autoTransfers","lanFirst")):
             raise ValueError("Invalid workspace preferences")
         updated={**self.workspace,**values}
         self._save(workspace=updated)

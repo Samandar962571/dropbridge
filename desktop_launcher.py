@@ -3,6 +3,9 @@ import sys
 
 
 def launch():
+    if len(sys.argv)==3 and sys.argv[1]=="--apply-update":
+        from desktop.update_helper import apply
+        raise SystemExit(apply(sys.argv[2]))
     # Import inside the guarded path: frozen import failures must also be
     # captured instead of opening a PyInstaller exception dialog on CI.
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":

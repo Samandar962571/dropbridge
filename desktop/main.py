@@ -2,7 +2,7 @@
 import asyncio, argparse, sys, threading, pathlib, os
 from desktop.clipboard import Clipboard
 from desktop.proxy import create_app,bind,PROJECT_URL
-from desktop.lan import preferred_adapters,select_recommended,lan_url,LAN_PORT
+from desktop.lan import preferred_adapters,auto_candidates,select_recommended,lan_url,LAN_PORT
 from desktop.identity import DeviceIdentity
 from desktop.external_share import PendingShares, WindowsShareListener, handoff_windows
 
@@ -19,6 +19,43 @@ class LocalService:
             if visible:raise ValueError("Choose Host on LAN first")
             return False
         return self.nearby_broker.set_visible(visible,room)
+    def request_update_exit(self):
+        if not hasattr(self,"update_exit"):raise RuntimeError("Restart unavailable")
+        threading.Timer(1.0,self.update_exit).start()
+
+    async def prepare_online_room(self):
+        preference=self.preference
+        await self.change_mode("online")
+        self.preference=preference
+        return self.info()
+
+    async def prepare_auto_room(self):
+        # Start a LAN listener only after an explicit Create action. Keep the
+        # user's Auto preference, and fall back to online if binding fails.
+        if self.mode=="join":
+            # Create must not create a room on a previously joined remote LAN host.
+            await self.change_mode("online")
+            self.preference="auto"
+        self.preference="auto"
+        choices=auto_candidates(preferred_adapters())
+        if self.mode == "host" and self.address in {address for _,address in choices}:
+            return self.info()
+        if self.mode == "host":
+            await self.change_mode("online")
+            self.preference="auto"
+        for _,address in choices:
+            try:
+                await self.change_mode("host",address)
+                self.preference="auto"
+                self.reason="Auto · private LAN room ready"
+                return self.info()
+            except (OSError, ValueError, RuntimeError):
+                continue
+        await self.change_mode("online")
+        self.preference="auto"
+        self.reason="Auto · online fallback (no usable LAN host)"
+        return self.info()
+
     async def change_mode(self,mode,address=None):
         if mode not in ("auto","online","host","join"):raise ValueError("Invalid connection mode")
         preference=mode
@@ -33,8 +70,8 @@ class LocalService:
         if mode=="host" and not (self.lan_runner and self.address==address):
             os.environ["STUN_URL"]=""
             os.environ["DROPBRIDGE_LAN_MODE"]="1"
-            os.environ["RELAY_BYTES_PER_MINUTE"]=str(8*1024*1024*60)
-            os.environ["RELAY_GLOBAL_BYTES_PER_MINUTE"]=str(24*1024*1024*60)
+            os.environ["RELAY_BYTES_PER_MINUTE"]=str(32*1024*1024*60)
+            os.environ["RELAY_GLOBAL_BYTES_PER_MINUTE"]=str(64*1024*1024*60)
             import server
             from aiohttp import web
             from desktop.nearby import NearbyBroker
@@ -176,6 +213,12 @@ def main():
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"]=True
         webview.settings["ALLOW_DOWNLOADS"]=True
         window=webview.create_window("DropBridge",url,width=1280,height=850,min_size=(720,540))
+        def pick_save_destination(kind,name):
+            dialog=webview.FOLDER_DIALOG if kind=="folder" else webview.SAVE_DIALOG
+            result=window.create_file_dialog(dialog,save_filename=name if kind=="save" else "")
+            if isinstance(result,(tuple,list)):return result[0] if result else None
+            return result or None
+        if getattr(service,"saves",None):service.saves.dialog=pick_save_destination
         def show(*_):
             window.show();window.restore()
         def pause(*_):
@@ -185,6 +228,11 @@ def main():
         def closing():
             if quitting.is_set() or not tray_ready.is_set():return True
             window.hide();return False
+        def exit_for_update():
+            quitting.set()
+            try:window.destroy()
+            except Exception:pass
+        service.update_exit=exit_for_update
         window.events.closing+=closing
         def loaded():view_loaded.set()
         window.events.loaded+=loaded

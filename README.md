@@ -10,6 +10,14 @@ DropBridge is an open-source web, Windows and native Android file-sharing app fo
 
 **V2.2.3** introduces the six persistent Toss, Dark, Indigo, Mint, Sunset and Mono themes on all three platforms, a centered Android Scan QR shortcut, and **Download all** in Transfers. Windows Explorer Send To now expands the QR automatically when a host needs a recipient, offers to the verified intended device without an extra Send click, and packages explicitly selected folders into bounded local ZIP snapshots. Completed received files can be exported as one ZIP, including chat attachments. Existing individual downloads remain available. Browsers/Windows package only downloads still available in the current room; files already saved directly to disk are excluded. Android can also export its persistent Received files inbox. Archives are formed locally, use bounded buffers, disambiguate duplicate names and never upload file data to the server.
 
+## V3.0.0
+
+Native apps prefer a private LAN room when a suitable interface can be bound, and fall back to online if necessary. Use **Create online room** for remote or browser-only guests. Browser sessions still need a reachable signaling service; the LAN preference is not an offline web server.
+
+Transfers now includes **Save location**: always ask, or select a custom folder. Windows Setup also offers a separate received-files folder. Android uses the system folder picker and persists its permission. Received files are staged in app storage until exported; the operating system controls app installation locations. Browser folder features depend on browser support and permission.
+
+The book button beside Settings opens a feature guide in Hinglish (default), English, Hindi, Spanish, French or Arabic. Credits to KKM with Chiku.
+
 ## Install and use the Android app (Android 8+)
 
 Download the Android APK from an official [GitHub release](https://github.com/Samandar962571/dropbridge/releases), once its Android build and release checks have passed. A release signed with the project's durable key is named `DropBridge-Android.apk`; `DropBridge-Android-preview.apk` is a debug-signed testing build, not intended as a stable update path. Only install from this repository, verify the SHA-256 checksum and allow installation from that specific trusted download source when Android requests permission. No accessibility service, background clipboard monitor, account, or Play Store purchase is needed.

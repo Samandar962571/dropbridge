@@ -51,9 +51,9 @@ test('bounded direct batch preserves sequence, partial final block and encrypted
  const {prepareDirectBatch,DIRECT_BATCH}=await import('../web/transfer.js');
  const {CHUNK_SIZE,packChunk,unpackChunk,randomId}=await import('../web/crypto.js');
  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
- const id=randomId(),parts=Array.from({length:6},(_,i)=>new Uint8Array(i===5?17:CHUNK_SIZE).fill(i));
+ const id=randomId(),parts=Array.from({length:18},(_,i)=>new Uint8Array(i===17?17:CHUNK_SIZE).fill(i));
  const file=new Blob(parts),encode=async(n,data)=>{
-  await new Promise(r=>setTimeout(r,(5-n)*2));
+  await new Promise(r=>setTimeout(r,(18-n)*2));
   return packChunk(key,'room','sender','receiver',id,n,data);
  };
  const batch=await prepareDirectBatch(file,0,64,encode);
@@ -62,14 +62,14 @@ test('bounded direct batch preserves sequence, partial final block and encrypted
   const item=await unpackChunk(key,'room','sender','receiver',batch[i]);
   assert.equal(item.seq,i);assert.deepEqual(item.data,parts[i]);
  }
- const tail=await prepareDirectBatch(file,4,64,encode);
+ const tail=await prepareDirectBatch(file,DIRECT_BATCH,64,encode);
  assert.equal(tail.length,2);
  for(let i=0;i<tail.length;i++){
   const item=await unpackChunk(key,'room','sender','receiver',tail[i]);
-  assert.equal(item.seq,i+4);assert.deepEqual(item.data,parts[i+4]);
+  assert.equal(item.seq,i+DIRECT_BATCH);assert.deepEqual(item.data,parts[i+DIRECT_BATCH]);
  }
  assert.equal((await prepareDirectBatch(file,0,1,encode)).length,1);
- await assert.rejects(prepareDirectBatch(file,6,64,encode));
+ await assert.rejects(prepareDirectBatch(file,18,64,encode));
 });
 
 import {verifyDevice,browserFileTrust,browserRememberFileDevice,browserForgetFileDevice} from '../web/device_identity.js';

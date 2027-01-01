@@ -1,4 +1,5 @@
 """Standalone Chromium layout/consent regression. Run: python tests/test_layout.py."""
+from ui_helpers import open_join,join_room
 import os,time,subprocess,sys,urllib.request,tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -29,7 +30,7 @@ def main():
    assert box(h,'transfers-panel')['x'] > box(h,'send-panel')['x'] > box(h,'devices-panel')['x']
    assert no_x_overflow(h)
    h.locator('#copy-invite').click();link=h.evaluate('navigator.clipboard.readText()')
-   p=make_page(b,390,844,True);p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill('Phone');p.locator('#join').click()
+   p=make_page(b,390,844,True);p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill('Phone');join_room(p)
    h.locator('#requests .request').get_by_role('button',name='Approve',exact=True).click()
    p.locator('#room').wait_for()
    p.locator('#tab-devices').click();p.get_by_text('Encrypted relay ready').wait_for()

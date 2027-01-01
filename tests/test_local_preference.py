@@ -2,6 +2,7 @@
 A stub intentionally never connects. This checks signaling/configuration,
 not the actual LAN or physical transfer rate.
 """
+from ui_helpers import open_join,join_room
 import os, subprocess, sys, time, urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -31,7 +32,7 @@ try:
   host.goto(URL);host.locator('#device').fill('Laptop');host.locator('#create').click()
   host.locator('#copy-invite').click()
   guest.goto(host.evaluate('navigator.clipboard.readText()'))
-  guest.locator('#device').fill('Phone');guest.locator('#join').click()
+  guest.locator('#device').fill('Phone');join_room(guest)
   host.locator('#requests').get_by_role('button',name='Approve',exact=True).click()
   def wait_attempts(page,n):
    for _ in range(200):

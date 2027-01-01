@@ -32,7 +32,7 @@ import org.json.JSONObject;
  * File upload workers maintain bounded ACK windows, never buffer whole files. */
 public final class RoomClient implements AutoCloseable {
     public static final String ONLINE="https://dropbridge-6oq8.onrender.com";
-    static final long MIB=1024L*1024L, ONLINE_LIMIT=50*MIB, LAN_LIMIT=256*MIB;
+    static final long MIB=1024L*1024L, ONLINE_LIMIT=50*MIB, LAN_LIMIT=1024*MIB;
     static final int MAX_ACTIVE=12, ACK_EVERY=8, WINDOW=24, MAX_SAVED=200;
     static final long MAX_DISK=1024*MIB;
     static final String PARTIAL="._dropbridge-incomplete";
@@ -124,6 +124,7 @@ public final class RoomClient implements AutoCloseable {
     private final Context context;private final Listener listener;private final Handler main=new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService serial=Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService uploads=Executors.newFixedThreadPool(3);
+    private final ExecutorService chunkPreparation=Executors.newFixedThreadPool(3);
     private final SharedPreferences prefs;
     private final Semaphore inboundSlots=new Semaphore(256);
     private final Map<String,P> peers=new LinkedHashMap<>();
@@ -377,7 +378,7 @@ public final class RoomClient implements AutoCloseable {
     }
     public void leave(){run(()->reset(true,"Disconnected"));}
     public void refresh(){run(()->{if(connected){send(obj("t","ping"));if(pingWatchdog!=null)pingWatchdog.cancel(false);final int g=generation;final WebSocket w=socket;pingWatchdog=serial.schedule(()->{if(g==generation&&connected&&socket==w){socket=null;w.cancel();disconnected();}},10,TimeUnit.SECONDS);}else if(reconnecting&&socket==null)attemptResume();else post(()->listener.onState(state));});}
-    public void shutdown(){if(closed)return;closed=true;serial.execute(()->{reset(true,"Disconnected");uploads.shutdownNow();serial.shutdown();});}
+    public void shutdown(){if(closed)return;closed=true;serial.execute(()->{reset(true,"Disconnected");uploads.shutdownNow();chunkPreparation.shutdownNow();serial.shutdown();});}
     @Override public void close(){shutdown();}
     private void disconnected(){
         socket=null;if(http!=null){releaseHttp(http,false);http=null;}if(pingWatchdog!=null)pingWatchdog.cancel(false);pingWatchdog=null;
@@ -936,7 +937,8 @@ public final class RoomClient implements AutoCloseable {
         String wire=RoomCrypto.pack(c.peer.key,c.room,c.me,c.peer.id,data.toString());
         if("direct".equals(route)){
             long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);while(!c.out.cancelled&&socket==c.ws&&direct(c.peer)){
-                if(c.peer.rtc.sendText(wire))return;if(System.nanoTime()>=until)break;Thread.sleep(20);
+                RtcLink link=c.peer.rtc;if(link==null)break;long version=link.bufferVersion();
+                if(link.sendText(wire))return;if(System.nanoTime()>=until)break;link.awaitBufferChange(version);
             }throw new IOException("Direct channel closed or stalled");
         }
         awaitWritable(c);
@@ -944,14 +946,17 @@ public final class RoomClient implements AutoCloseable {
     }
     private void awaitWritable(UploadContext c)throws Exception{
         long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
-        while(c.ws.queueSize()>1024*1024){if(c.out.cancelled||socket!=c.ws||System.nanoTime()>=until)throw new IOException("Relay stalled");Thread.sleep(20);}
+        while(c.ws.queueSize()>(lan?4:1)*1024*1024){if(c.out.cancelled||socket!=c.ws||System.nanoTime()>=until)throw new IOException("Relay stalled");Thread.sleep(20);}
         if(c.out.cancelled||socket!=c.ws)throw new IOException("Connection interrupted");
     }
     private void sendChunkWorker(UploadContext c,int seq,byte[] data)throws Exception{
-        byte[] wire=RoomCrypto.packChunk(c.peer.key,c.room,c.me,c.peer.id,c.out.id,seq,data);
+        sendEncodedChunkWorker(c,RoomCrypto.packChunk(c.peer.key,c.room,c.me,c.peer.id,c.out.id,seq,data));
+    }
+    private void sendEncodedChunkWorker(UploadContext c,byte[] wire)throws Exception{
         if(c.out.route.equals("direct")){
             long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);while(!c.out.cancelled&&socket==c.ws&&direct(c.peer)){
-                if(c.peer.rtc.sendBinary(wire))return;if(System.nanoTime()>=until)break;Thread.sleep(20);
+                RtcLink link=c.peer.rtc;if(link==null)break;long version=link.bufferVersion();
+                if(link.sendBinary(wire))return;if(System.nanoTime()>=until)break;link.awaitBufferChange(version);
             }throw new IOException("Direct channel closed or stalled");
         }
         awaitWritable(c);if(!c.ws.send(ByteString.of(RoomCrypto.concat(RoomCrypto.utf(c.peer.id),wire))))throw new IOException("Relay closed");
@@ -959,12 +964,13 @@ public final class RoomClient implements AutoCloseable {
     private void transfer(UploadContext c,FileInfo file){
         Out out=c.out;P p=c.peer;
         try{
-            if(p.rtc!=null&&!direct(p)){
+            boolean localRelay=LanTransferPolicy.preferRelay(lan,file.size,relayLimit,p.maxReceive);
+            if(!localRelay&&p.rtc!=null&&!direct(p)){
                 long until=p.rtcStarted+TimeUnit.SECONDS.toNanos(file.size>relayLimit?22:13);
                 out.status="Checking best connection…";emit(out);
                 while(!out.cancelled&&socket==c.ws&&!direct(p)&&System.nanoTime()<until)Thread.sleep(100);
             }
-            out.route=direct(p)?"direct":"relay";
+            out.route=localRelay?"relay":direct(p)?"direct":"relay";
             long limit=Math.min(out.route.equals("direct")?MAX_DISK:relayLimit,p.maxReceive);
             if(file.size>limit)throw new IOException("File exceeds receiver/route limit ("+(limit/MIB)+" MiB)");
             out.status="Waiting for acceptance · "+routeLabel(p,out.route);emit(out);
@@ -975,15 +981,27 @@ public final class RoomClient implements AutoCloseable {
             while(!done){
                 try(InputStream stream=open(file)){
                     skip(stream,(long)seq*RoomCrypto.CHUNK);
+                    try(ChunkPrefetcher prefetch=(out.route.equals("direct")||localRelay&&out.route.equals("relay"))
+                            ?new ChunkPrefetcher(chunkPreparation,stream,file.size,RoomCrypto.CHUNK,seq,
+                              (n,data)->RoomCrypto.packChunk(c.peer.key,c.room,c.me,c.peer.id,out.id,n,data),
+                              ()->out.cancelled||socket!=c.ws):null) {
                     while(seq<total){
                         if(out.cancelled)throw new IOException(out.status);
-                        int window=out.route.equals("direct")?64:WINDOW;
+                        int window=out.route.equals("direct")?96:lan?64:WINDOW;
                         if(seq-(out.ack+1)>=window)out.awaitAck(Math.min(seq-1,seq-window+ACK_EVERY-1),15000);
                         int len=(int)Math.min(RoomCrypto.CHUNK,file.size-(long)seq*RoomCrypto.CHUNK);
-                        out.sent=seq;sendChunkWorker(c,seq,readExact(stream,len));seq++;
+                        if(prefetch!=null) {
+                            byte[] wire=prefetch.next(seq);
+                            out.sent=seq;sendEncodedChunkWorker(c,wire);
+                        } else {
+                            out.sent=seq;sendChunkWorker(c,seq,readExact(stream,len));
+                        }
+                        seq++;
                         long now=System.nanoTime();if(now-lastEmit>TimeUnit.MILLISECONDS.toNanos(150)){lastEmit=now;emit(out);}
                     }
-                    if(stream.read()!=-1)throw new IOException("Source file changed");
+                    if(prefetch!=null)prefetch.checkEnd();
+                    else if(stream.read()!=-1)throw new IOException("Source file changed");
+                    }
                     if(total>0)out.awaitAck(total-1,15000);
                     out.sent=total;sendWorker(c,obj("t","finish","id",out.id,"seq",total),out.route);out.awaitAck(total,15000);done=true;
                 }catch(Exception transferError){

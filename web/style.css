@@ -1241,3 +1241,12 @@ body[data-workspace-mode="clipboard"] #media-picker{display:none!important}
 #guide-topics p {margin:8px 0}
 #guide-language {width:100%;margin:6px 0}
 .transfer-heading {flex-wrap:wrap}
+
+/* Connection controls and history use the same Toss tokens as the workspace. */
+.connection-tip {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.connection-tip select {font:inherit;min-height:40px;max-width:100%;padding:6px 30px 6px 10px;border:2px solid var(--outline,var(--text));border-radius:12px;background:var(--paper);color:var(--text);font-weight:700}
+.connected-heading {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.connected-heading h3 {margin:0}
+.history-button {display:inline-flex;align-items:center;justify-content:center;min-width:42px;padding:6px}
+#native-room-trust>summary, #web-trust-home-panel>summary {cursor:pointer;font-weight:700}
+#device-history-list .file-row {display:flex;flex-direction:column;align-items:flex-start;gap:3px}

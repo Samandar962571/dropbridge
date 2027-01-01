@@ -66,7 +66,9 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             for field,label in (("remember","remember"),("shareIdentity","share-identity"),("autoApprove","auto-approve")):
                 val="true" if preferences.pair_preferences()[field] else "false"
                 metas+=f'<meta name="dropbridge-native-{label}" content="{val}">'
-        body=body.replace("<head>","<head>"+metas,1).replace("· V3.0.0","· Windows V3.0.0")
+        from desktop.updates import current_version
+        version=current_version()
+        body=body.replace("<head>","<head>"+metas,1).replace("· V"+version,"· Windows V"+version)
         return web.Response(text=body,content_type="text/html")
     async def config(request):
         try:

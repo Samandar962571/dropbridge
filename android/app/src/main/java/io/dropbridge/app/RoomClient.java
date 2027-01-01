@@ -802,8 +802,26 @@ public final class RoomClient implements AutoCloseable {
     /** Delete a completed app-private file only when the user explicitly discards it. */
     public void discardFile(Uri uri){run(()->{
         if(uri==null||!Objects.equals(uri.getAuthority(),context.getPackageName()+".files"))return;
-        // FileProvider verifies containment in the declared receive directory.
-        context.getContentResolver().delete(uri,null,null);File[] dirs=receiveRoot().listFiles();if(dirs!=null)for(File dir:dirs)if(dir.isDirectory()){String[] files=dir.list();if(files!=null&&files.length==0)dir.delete();}refreshSavedFiles();
+        // Resolve only completed files under the private receive root. Do not
+        // depend on a URI delete grant, and never delete an exported copy.
+        try{
+            File root=receiveRoot().getCanonicalFile();boolean found=false;
+            File[] dirs=root.listFiles();
+            if(dirs!=null)for(File dir:dirs)if(dir.isDirectory()){
+                File[] files=dir.listFiles();
+                if(files==null)continue;
+                for(File file:files)if(file.isFile()&&!file.getName().equals(PARTIAL)){
+                    File canonical=file.getCanonicalFile();
+                    if(!canonical.getPath().startsWith(root.getPath()+File.separator))continue;
+                    Uri candidate=FileProvider.getUriForFile(context,context.getPackageName()+".files",canonical);
+                    if(candidate.equals(uri)){found=true;if(!canonical.delete())throw new IOException("Could not discard the local copy");break;}
+                }
+                String[] remaining=dir.list();if(remaining!=null&&remaining.length==0)dir.delete();
+                if(found)break;
+            }
+            if(!found)throw new IOException("Local copy no longer exists");
+        }catch(Exception e){error("Could not discard the local copy. Refresh and try again.");}
+        finally{refreshSavedFiles();}
     });}
     private void finishIncoming(In in,String reason){
         if(in.complete)return;in.complete=true;in.canAccept=false;in.status=reason;incoming.remove(in.key);

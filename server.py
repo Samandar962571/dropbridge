@@ -9,6 +9,7 @@ from pathlib import Path
 from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).parent / "web"
+APP_VERSION = json.loads((Path(__file__).parent / "package.json").read_text(encoding="utf-8"))["version"]
 ROOM_RE = re.compile(r"^[a-f0-9]{64}$")
 PEER_RE = re.compile(rb"^[a-f0-9]{24}$")
 BINARY_MIN = 24 + 21 + 12 + 16 + 1
@@ -549,7 +550,7 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":"3.0.0","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":APP_VERSION,"rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT,"lanMode":os.getenv("DROPBRIDGE_LAN_MODE")=="1"})
 def make_app(*,nearby_broker=None):
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)

@@ -170,7 +170,9 @@ async function createPreferredRoom(online=false,directShareIds=null){
  create.disabled=true;
  try{
   await pairPrefsPending;await saveDeviceName();
-  const info=online||!uiPrefs.lanFirst?await nativeCall('online-room'):await nativeCall('auto-room');
+  if(!online&&connectionPreference==='join'){notice('Enter the host address and join using Windows connection settings.');return}
+  if(!online&&connectionPreference==='host'&&nativeMode==='host'){await setup(true,null,directShareIds);return}
+  const info=online||connectionPreference==='online'||!uiPrefs.lanFirst?await nativeCall('online-room'):await nativeCall('auto-room');
   if(info.mode!==nativeMode){
    sessionStorage.setItem(NEARBY_PENDING,JSON.stringify({kind:online||!uiPrefs.lanFirst?'online-create':'auto-create',ids:directShareIds||[],expires:Date.now()+45000}));
    location.replace('/');return
@@ -230,25 +232,58 @@ let pairPrefs=loadPairPrefs();
 const UI_PREFS_KEY='dropbridge-workspace-prefs-v1';
 function loadUiPrefs(){
  if(isNative){const mode=document.querySelector('meta[name="dropbridge-native-workspace-mode"]')?.content,files=document.querySelector('meta[name="dropbridge-native-auto-files"]')?.content,send=document.querySelector('meta[name="dropbridge-native-auto-send"]')?.content;return {mode:['normal','chat','clipboard'].includes(mode)?mode:'normal',autoFiles:files!=='false',autoSend:send==='true',autoTransfers:document.querySelector('meta[name="dropbridge-native-auto-transfers"]')?.content!=='false',lanFirst:document.querySelector('meta[name="dropbridge-native-lan-first"]')?.content!=='false'}}
- try{const l=JSON.parse(localStorage.getItem(UI_PREFS_KEY)||'{}');return {mode:['normal','chat','clipboard'].includes(l.mode)?l.mode:'normal',autoFiles:l.autoFiles!==false,autoSend:l.autoSend===true,autoTransfers:l.autoTransfers!==false,lanFirst:l.lanFirst!==false}}catch{return {mode:'normal',autoFiles:true,autoSend:false,autoTransfers:true,lanFirst:true}}
+ try{const l=JSON.parse(localStorage.getItem(UI_PREFS_KEY)||'{}');return {mode:['normal','chat','clipboard'].includes(l.mode)?l.mode:'normal',autoFiles:l.autoFiles!==false,autoSend:l.autoSend===true,autoTransfers:l.autoTransfers!==false,lanFirst:l.lanFirst!==false,connectionChoice:l.connectionChoice}}catch{return {mode:'normal',autoFiles:true,autoSend:false,autoTransfers:true,lanFirst:true}}
 }
 const uiPrefs=loadUiPrefs();
-const v3=initV3({isNative:isNative&&!!document.querySelector('meta[name="dropbridge-native-save"]'),nativeCall,notice,getLan:()=>uiPrefs.lanFirst,
- setLan:async value=>{
-  if(isNative){await pairPrefsPending.catch(()=>{});await nativeCall('workspace-preferences-set',{lanFirst:value})}
-  uiPrefs.lanFirst=value;saveUiPrefs();
-  if(isNative&&value&&$('room').hidden&&$('setup')&&!$('setup').hidden){
-   const info=await nativeCall('auto-room');
-   if(info.mode!==nativeMode){location.replace('/');return}
+let connectionPreference=!isNative&&['auto','online','lan'].includes(uiPrefs.connectionChoice)?uiPrefs.connectionChoice:uiPrefs.lanFirst?'auto':'online';
+const PENDING_CONNECTION='dropbridge-next-connection-v1';
+function pendingConnection(){try{const v=localStorage.getItem(PENDING_CONNECTION);return ['auto','online','host','join'].includes(v)?v:null}catch{return null}}
+function savePendingConnection(value){try{if(value)localStorage.setItem(PENDING_CONNECTION,value);else localStorage.removeItem(PENDING_CONNECTION)}catch{}}
+async function applyPendingNativeConnection(){
+ const value=pendingConnection();if(!isNative||!value||!$('room').hidden||!$('waiting').hidden)return;
+ if(value==='join'&&!$('native-address').value.trim()){
+  $('create').disabled=false;$('join').disabled=false;
+  $('native-identity').open=true;$('native-mode-controls').open=true;$('native-mode-select').value='join';
+  $('native-address-row').hidden=false;$('native-adapter-row').hidden=true;return;
+ }
+ for(let attempt=0;attempt<5;attempt++){
+  try{
+   await nativeCall('mode-set',{mode:value,address:value==='host'?$('native-adapter').value||null:value==='join'?$('native-address').value.trim():null});
+   await nativeCall('workspace-preferences-set',{lanFirst:value!=='online'});
+   savePendingConnection(null);location.replace('/');return;
+  }catch(e){if(attempt===4){$('create').disabled=false;$('join').disabled=false;notice('Next connection mode could not be applied: '+e.message);return}await sleep(700)}
+ }
+}
+async function changeConnectionPreference(value){
+ const allowed=isNative?['auto','online','host','join']:['auto','online','lan'];
+ if(!allowed.includes(value))throw Error('Invalid connection mode');
+ if(isNative){
+  if(!$('room').hidden){
+   savePendingConnection(value);connectionPreference=value;
+   notice('Saved for the next room. Current room stays connected.');return;
   }
- }});
+  if(value==='join'&&!$('native-address').value.trim()){
+   $('native-identity').open=true;$('native-mode-controls').open=true;
+   $('native-mode-select').value='join';$('native-address-row').hidden=false;$('native-adapter-row').hidden=true;
+   $('native-address').focus();throw Error('Enter the host private IPv4 in Windows connection settings, then apply Join LAN.');
+  }
+  await pairPrefsPending.catch(()=>{});await saveDeviceName();
+  await nativeCall('mode-set',{mode:value,address:value==='host'?$('native-adapter').value||null:value==='join'?$('native-address').value.trim():null});
+  await nativeCall('workspace-preferences-set',{lanFirst:value!=='online'});
+  savePendingConnection(null);connectionPreference=value;const code=$('code').value.trim();location.replace('/'+(validId(code)?'#join='+code:''));return;
+ }
+ connectionPreference=value;uiPrefs.connectionChoice=value;uiPrefs.lanFirst=value!=='online';saveUiPrefs();syncSettings();
+ notice(!$('room').hidden?'Saved for the next connection.':value==='lan'?'LAN-first direct connection preferred.':value==='online'?'Online connection preferred.':'Automatic connection preference restored.');
+}
+const v3=initV3({isNative:isNative&&!!document.querySelector('meta[name="dropbridge-native-save"]'),nativeCall,notice,getLan:()=>uiPrefs.lanFirst,
+ setLan:async value=>changeConnectionPreference(value?'auto':'online'),setConnection:changeConnectionPreference,getConnection:()=>connectionPreference});
 if(!isNative){const online=$('create-online');if(online)online.closest('details').hidden=true;}
 function saveUiPrefs(){
  if(isNative){const snapshot={...uiPrefs};pairPrefsPending=pairPrefsPending.catch(()=>{}).then(()=>nativeCall('workspace-preferences-set',snapshot)).catch(()=>notice('Could not save the workspace preference.'))}
  else try{localStorage.setItem(UI_PREFS_KEY,JSON.stringify(uiPrefs))}catch{}
 }
 function setQR(expanded){$('qr').hidden=!expanded;$('qr-toggle').setAttribute('aria-expanded',String(expanded));$('qr-toggle-label').textContent=expanded?'− Hide QR':'▦ Show QR';$('invite-instructions').hidden=!expanded}
-function syncSettings(){ $('lan-first').checked=uiPrefs.lanFirst; $('auto-transfers').checked=uiPrefs.autoTransfers; $('auto-files').checked=uiPrefs.autoFiles; $('auto-send').checked=uiPrefs.autoSend; $('workspace-mode').value=uiPrefs.mode; $('chat-mode').value='chat'; }
+function syncSettings(){ $('lan-first').checked=connectionPreference!=='online'; $('auto-transfers').checked=uiPrefs.autoTransfers; $('auto-files').checked=uiPrefs.autoFiles; $('auto-send').checked=uiPrefs.autoSend; $('workspace-mode').value=uiPrefs.mode; $('chat-mode').value='chat'; }
 function changeMode(mode,activate=true){
  if(!['normal','chat','clipboard'].includes(mode))return;
  if(mode!=='normal'&&externalFlow)cancelExternalFlow();
@@ -837,6 +872,7 @@ function cancelReservedSession(record){
  }catch{}
 }
 function clearRoom(revoke=true){
+ const wasInRoom=!$('room').hidden;
  startNearbyVisible=false; if(isNative&&host&&nativeMode==='host')nativeCall('nearby-visible',{visible:false}).catch(()=>{});
  $('nearby-visible').checked=false;$('nearby-visible-row').hidden=true;$('nearby-visible-status').hidden=true;
  if(rejoining&&revoke!==false)cancelReservedSession(resumeSession);
@@ -846,10 +882,14 @@ function clearRoom(revoke=true){
  $('invite-banner').hidden=true;
  generation++; if(isNative)resetNativeSync(); for(const p of peers.values())closeRTC(p)
  for(const x of outgoing.values()){x.cancelled=true;x.wake?.(false);x.resumeWake?.(null)}for(const x of incoming.values())finishIncoming(x,'Room ended');for(const u of urls)URL.revokeObjectURL(u);
- peers.clear();selection.clear();explicitSelection.clear();cancelExternalFlow();requests.clear();pendingTrust.clear();pausedFileTrust.clear();forgottenFileTrust.clear();joinIdentity=null;pendingGuestId=null;$('waiting-device-id').textContent='';incoming.clear();outgoing.clear();urls.clear();seen.clear();completedIncoming.clear();receivedBytes=0;files=[];
+ peers.clear();historySeen.clear();selection.clear();explicitSelection.clear();cancelExternalFlow();requests.clear();pendingTrust.clear();pausedFileTrust.clear();forgottenFileTrust.clear();joinIdentity=null;pendingGuestId=null;$('waiting-device-id').textContent='';incoming.clear();outgoing.clear();urls.clear();seen.clear();completedIncoming.clear();receivedBytes=0;files=[];
  secret=room=me=identity=material=localProof=null;host=false;textSending=false;filesSending=false;if($('settings-dialog').open)$('settings-dialog').close();$('file-batch-status').hidden=true;resetChat();resetShort();
  if(ws){ws.onclose=null;if(ws.readyState===WebSocket.OPEN)try{ws.send(JSON.stringify({t:'leave'}))}catch{}ws.close();ws=null}
- document.body.classList.remove('in-room');$('inbox-jump').hidden=true;$('room').hidden=true;$('waiting').hidden=true;$('setup').hidden=false;$('transfers').replaceChildren();refreshBulkDownload();$('empty').hidden=false;$('text').value='';$('selected-files').replaceChildren();$('files').value='';$('code').value='';$('qr').replaceChildren();$('phrase').textContent='';$('phrase').hidden=true;$('show-code').textContent='Show full invite code';state('Not connected')
+ document.body.classList.remove('in-room');$('inbox-jump').hidden=true;$('room').hidden=true;$('waiting').hidden=true;$('setup').hidden=false;$('transfers').replaceChildren();refreshBulkDownload();$('empty').hidden=false;$('text').value='';$('selected-files').replaceChildren();$('files').value='';$('code').value='';$('qr').replaceChildren();$('phrase').textContent='';$('phrase').hidden=true;$('show-code').textContent='Show full invite code';state('Not connected');
+ if(wasInRoom&&isNative&&pendingConnection()){
+  $('create').disabled=true;$('join').disabled=true;
+  setTimeout(()=>applyPendingNativeConnection().catch(e=>{ $('create').disabled=false;$('join').disabled=false;notice(e.message)}),800);
+ }
 }
 function attachSocket(g,first,onClose,onError){
  const socket=new WebSocket(socketURL());ws=socket;socket.binaryType='arraybuffer';wsQueue=Promise.resolve();
@@ -1050,9 +1090,27 @@ function renderRequests(){const e=$('requests');e.replaceChildren();for(const [i
   row.append(el('p',guest.name+' disconnected · waiting to reconnect'),button('Remove',()=>{send('kick',guest.id)},'linkbtn'));e.append(row);
  }
 }
+const HISTORY_KEY='dropbridge-connection-history-v1',historySeen=new Set();
+function readConnectionHistory(){
+ try{const a=JSON.parse(localStorage.getItem(HISTORY_KEY)||'[]');return Array.isArray(a)?a.filter(x=>x&&/^[a-f0-9]{64}$/i.test(x.id)&&typeof x.name==='string'&&Number.isFinite(x.seen)).slice(0,50):[]}catch{return []}
+}
+function noteVerifiedConnection(p){
+ const id=p.verifiedFileIdentity?.id||p.rememberedId;
+ if(!p.key||typeof id!=='string'||!/^[a-f0-9]{64}$/i.test(id)||historySeen.has(id))return;
+ historySeen.add(id);
+ const old=readConnectionHistory(),entry={id,name:String(p.name||'Device').slice(0,32),seen:Date.now()};
+ try{localStorage.setItem(HISTORY_KEY,JSON.stringify([entry,...old.filter(x=>x.id!==id)].slice(0,50)))}catch{}
+}
+$('device-history-open').onclick=()=>{
+ const list=$('device-history-list');list.replaceChildren();
+ const history=readConnectionHistory();if(!history.length)list.append(el('small','No verified connections recorded yet.'));
+ for(const item of history){const row=el('div',undefined,'file-row');row.append(el('b',item.name),el('small',new Date(item.seen).toLocaleString()+' · '+item.id.slice(0,12)));list.append(row)}
+ $('device-history-dialog').showModal();
+};
+$('device-history-close').onclick=()=>$('device-history-dialog').close();
 function renderPeers(){const list=$('peer-list'),targets=$('recipient-list');list.replaceChildren();targets.replaceChildren();$('count').textContent=peers.size+1;
  const own=el('div',undefined,'peer');own.append(el('span','YOU','avatar'),el('div',name()+(host?' • Host':''),'peer-info'));list.append(own);
- for(const p of peers.values()){const row=el('div',undefined,'peer'),details=el('div',undefined,'peer-info');const network=networkOf(p);details.append(el('b',p.name),el('small',network.label,'route-label route-'+network.kind));
+ for(const p of peers.values()){noteVerifiedConnection(p);const row=el('div',undefined,'peer'),details=el('div',undefined,'peer-info');const network=networkOf(p);details.append(el('b',p.name),el('small',network.label,'route-label route-'+network.kind));
  if(network.kind==='direct'||network.kind==='unknown'){details.append(el('small','Server bypassed · LAN not confirmed','muted'))}
  if(network.kind==='local')details.append(el('small','Private-network route · server bypassed','muted'));
  if(p.autoAccept&&uiPrefs.autoFiles){let line=el('small',p.rememberedId?'Remembered device · auto-accept on':'Auto-accept on (this room)');line.className='trust-label';details.append(line,button('Revoke auto-accept',()=>pausePeerFiles(p),'linkbtn'))}
@@ -1519,7 +1577,7 @@ $('chat-attach').onclick=()=>{$('chat-files').click()};$('chat-files').onchange=
 $('qr-toggle').onclick=()=>setQR($('qr').hidden);
 function openSettings(){const d=$('settings-dialog');syncSettings();if(!d.open)d.showModal()}
 $('settings-open').onclick=openSettings;$('clipboard-settings').onclick=openSettings;$('settings-close').onclick=()=>$('settings-dialog').close();
-$('lan-first').onchange=()=>{uiPrefs.lanFirst=$('lan-first').checked;saveUiPrefs();v3.updateLan()};
+$('lan-first').onchange=async()=>{try{await changeConnectionPreference($('lan-first').checked?'auto':'online');v3.setConnectionDisplay(connectionPreference)}catch(e){notice(e.message)}syncSettings()};
 $('auto-transfers').onchange=()=>{uiPrefs.autoTransfers=$('auto-transfers').checked;saveUiPrefs()};
 $('auto-files').onchange=()=>{uiPrefs.autoFiles=$('auto-files').checked;saveUiPrefs();if(me){renderPeers();notice(uiPrefs.autoFiles?'Automatic files enabled for verified remembered devices only.':'Automatic file acceptance is off.')}};
 $('auto-send').onchange=()=>{uiPrefs.autoSend=$('auto-send').checked;saveUiPrefs();notice(uiPrefs.autoSend?'New attachments auto-send only to your selected verified recipients.':'New attachments require Send. Existing drafts are unchanged.')};
@@ -1669,12 +1727,14 @@ if(isNative){
   nativeCall('mode-info').then(info=>{
    $('native-mode-controls').hidden=false;
    modeSelect.value=info.preference||info.mode;
+   connectionPreference=pendingConnection()||modeSelect.value;v3.setConnectionDisplay(connectionPreference);
    $('native-mode-reason').textContent=info.reason;
    const select=$('native-adapter');select.replaceChildren();
    for(const adapter of info.adapters){const option=el('option',adapter.name+' · '+adapter.address);option.value=adapter.address;select.append(option)}
    if(info.address&&info.mode==='host')select.value=info.address;
    if(info.mode==='join')$('native-address').value=info.address;
    modeFields();
+   if(pendingConnection()&&$('room').hidden&&$('waiting').hidden)applyPendingNativeConnection().catch(e=>notice(e.message));
   }).catch(()=>{});
   modeSelect.onchange=modeFields;
   $('native-mode-apply').onclick=async()=>{
@@ -1683,6 +1743,7 @@ if(isNative){
    try{
     await pairPrefsPending;await saveDeviceName();
     await nativeCall('mode-set',{mode:modeSelect.value,address:modeSelect.value==='host'?$('native-adapter').value:modeSelect.value==='join'?$('native-address').value.trim():null});
+    await nativeCall('workspace-preferences-set',{lanFirst:modeSelect.value!=='online'});savePendingConnection(null);
     const code=$('code').value.trim();
     location.replace('/'+(validId(code)?'#join='+code:''));
    }catch(e){$('native-mode-reason').textContent=e.message;button.disabled=false;$('create').disabled=false;$('join').disabled=false}

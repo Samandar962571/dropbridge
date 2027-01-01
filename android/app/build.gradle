@@ -34,6 +34,7 @@ android {
 
     defaultConfig {
         applicationId 'io.dropbridge.app'
+        manifestPlaceholders = [dropbridgeAppLabel: '@string/app_name']
         minSdk 26
         targetSdk 35
         versionCode = Math.toIntExact(code)
@@ -60,6 +61,14 @@ android {
     }
 
     buildTypes {
+        // Explicit side-by-side test build; never replaces the signed release.
+        debug {
+            if (project.hasProperty('dropbridgePreview')) {
+                applicationIdSuffix '.preview'
+                versionNameSuffix '-preview'
+                manifestPlaceholders = [dropbridgeAppLabel: 'DropBridge Preview']
+            }
+        }
         release {
             if (releaseSigning) signingConfig signingConfigs.release
             minifyEnabled false

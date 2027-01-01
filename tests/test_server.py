@@ -64,7 +64,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   old=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(old)
   await old.send_json({'t':'create','room':'e'*64,'name':'old'})
   self.assertIn('Refresh',(await self.message(old,'error'))['message'])
-  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],'3.0.0')
+  r=await self.client.get('/health');self.assertEqual((await r.json())['version'],json.loads((Path(__file__).resolve().parents[1]/'package.json').read_text())['version'])
   r=await self.client.get('/config');self.assertEqual((await r.json())['relayFileLimit'],50*MIB)
   r=await self.client.get('/');self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
   self.assertEqual(r.headers['Cache-Control'],'no-store')

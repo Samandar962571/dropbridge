@@ -197,7 +197,8 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
                 async with s.get(url) as r:
                     self.assertEqual(r.status,200);body=await r.text()
                     token=re.search('name="dropbridge-native-token" content="([^"]+)"',body).group(1)
-                    self.assertIn("Windows V3.0.0",body)
+                    from desktop.updates import current_version
+                    self.assertIn("Windows V"+current_version(),body)
                 async with s.get(url,headers={"Host":"attacker.test"}) as r:self.assertEqual(r.status,403)
                 async with s.post(url+"/native/clipboard",json={"action":"paste"}) as r:self.assertEqual(r.status,403)
                 headers={"X-DropBridge-Native":token}

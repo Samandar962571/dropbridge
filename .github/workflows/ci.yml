@@ -61,3 +61,5 @@ jobs:
         if: matrix.mode == 'relay'
       - run: python tests/test_v3_browser.py
         if: matrix.mode == 'relay'
+      - run: python tests/test_connection_controls_browser.py
+        if: matrix.mode == 'relay'

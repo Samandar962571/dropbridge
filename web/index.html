@@ -47,7 +47,11 @@
       <h1>Share files between phones and computers</h1>
       <p class="web-intro">Send files, links and text between devices in your browser, without an account. <a class="public-link windows-release" href="https://github.com/Samandar962571/dropbridge/releases" target="_blank" rel="noopener noreferrer">Get Windows &amp; Android apps ↗</a></p><p class="native-intro">A private workspace for files, text, links and trusted clipboard sharing.</p>
     </section>
-    <div class="lan-tip" role="status"><span>For best speed on the same Wi-Fi, choose LAN mode.</span> <button id="lan-apply" type="button" class="linkbtn">Use LAN first</button></div>
+    <div class="lan-tip connection-tip"><span>For best speed on the same Wi-Fi, use LAN.</span>
+      <label for="connection-choice" class="sr-only">Connection mode</label>
+      <select id="connection-choice" aria-label="Connection mode"><option value="auto">Auto</option><option value="online">Online</option><option value="lan">LAN first</option><option value="host">Host LAN</option><option value="join">Join LAN</option></select>
+      <button id="lan-apply" type="button" class="linkbtn">Use LAN</button>
+    </div>
     <div id="secure-warning" class="notice" hidden>This offline LAN address requires the DropBridge desktop app. Phone browsers need the HTTPS website; on your computer leave this room and choose Online / Auto before scanning a new QR. Offline phone support requires a native mobile app.</div>
     <section id="setup" class="setup-panel card">
       <section id="external-share-home" class="external-share-panel" hidden><h2 id="external-count-home">Files ready to share</h2><p>Scan the sender QR and approve the intended device. Only the files selected through Windows are offered automatically; the receiver still approves.</p><div id="external-list-home"></div><button id="external-start-room" class="primary" type="button">Show QR / start sender room</button><small>Or use Join a room / Nearby devices below.</small></section>
@@ -135,8 +139,8 @@
               <small>Only share with people you trust.</small>
             </div>
           </div>
-          <section id="native-room-trust" class="native-panel" hidden><h2>Remembered devices</h2><div id="native-trust-room"></div><small>Forgetting disables future file auto-accept.</small></section>
-          <section class="connected-list" aria-label="Connected devices"><h3>Devices <span id="count" class="badge">0</span></h3><div id="peer-list"></div></section>
+          <details id="native-room-trust" class="native-panel" hidden><summary>Remembered devices</summary><div id="native-trust-room"></div><small>Forgetting disables future file auto-accept.</small></details>
+          <section class="connected-list" aria-label="Connected devices"><div class="connected-heading"><h3>Connected devices <span id="count" class="badge">0</span></h3><button id="device-history-open" class="secondary history-button" type="button" aria-label="Connection history" title="Connection history"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.5 6.2M3 6v6h6M12 7v5l3 2"/></svg></button></div><div id="peer-list"></div></section>
         </article>
         <article class="card sharing" id="send-panel">
           <h2>Send</h2><section id="external-share-room" class="external-share-panel" hidden><b id="external-count-room">Files ready to review</b><div id="external-list-room"></div><button id="external-send" type="button" class="primary" disabled>Send queued files</button><button id="external-review" type="button" class="secondary">Add files to draft</button><small>Direct sharing requires receiver approval. Older receivers require explicit review as ordinary files and use their own auto-accept settings.</small><p id="external-auto-status" aria-live="polite"></p><button id="external-cancel-auto" type="button" class="linkbtn" hidden>Cancel automatic share</button></section>
@@ -175,6 +179,10 @@
     </section>
     <div class="notice" id="notice" hidden role="status"></div>
   </main>
+  <dialog id="device-history-dialog" class="settings-dialog" aria-labelledby="device-history-title">
+    <div class="settings-header"><h2 id="device-history-title">Connection history</h2><button id="device-history-close" class="secondary" type="button" aria-label="Close history">×</button></div>
+    <div class="settings-body"><p>Verified connections recorded on this device. History does not grant trust.</p><div id="device-history-list"></div></div>
+  </dialog>
   <dialog id="save-location-dialog" class="settings-dialog" aria-labelledby="save-location-title">
     <div class="settings-header"><h2 id="save-location-title">Save location</h2><button id="save-location-close" type="button" class="secondary" aria-label="Close save location">×</button></div>
     <div class="settings-body"><label class="setting-option"><input type="radio" name="save-mode" id="save-ask" checked> <span><b>Always ask</b><small>Choose where to save each file.</small></span></label>
@@ -221,7 +229,7 @@
       <section id="web-clipboard-settings"><h3>Clipboard</h3><p>Browsers can only read copied text with your active permission. Use Paste clipboard and Send as clipboard. Background clipboard sync is available in the Windows app.</p></section>
     </div>
   </dialog>
-  <footer><span>DropBridge <span class="muted">· V3.0.0</span></span><span>Credits to KKM with Chiku · Invite-only rooms</span></footer>
+  <footer><span>DropBridge <span class="muted">· V3.0.1</span></span><span>Credits to KKM with Chiku · Invite-only rooms</span></footer>
   <section id="chat-screen" class="chat-screen" role="dialog" aria-modal="true" aria-labelledby="chat-title" hidden>
     <div class="chat-workspace">
       <div class="chat-heading">

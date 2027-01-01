@@ -98,7 +98,7 @@ try:
   join_pin(g,changed);g.locator('#room').wait_for(timeout=15000);ready(g);ready(h)
   g.locator('#leave').click();g.locator('#trusted-host-panel').wait_for()
   pin=changed
-  tab(h,'devices');h.locator('#native-trust-room').get_by_role('button',name='Forget').click();h.locator('#native-trust-room').wait_for(state='hidden');assert fresh_pin(h)==pin
+  tab(h,'devices');h.locator('#native-room-trust > summary').click();h.locator('#native-trust-room').get_by_role('button',name='Forget').click();h.locator('#native-trust-room').wait_for(state='hidden');assert fresh_pin(h)==pin
   join_pin(g,pin);g.locator('#setup').wait_for(timeout=15000)
   expect(g.locator('#notice')).to_contain_text('unavailable',timeout=10000)
   assert h.locator('#requests .request').count()==0

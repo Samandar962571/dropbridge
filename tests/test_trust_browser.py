@@ -49,7 +49,8 @@ try:
     h.get_by_text("Verified device ID",exact=False).wait_for(timeout=20000)
     assert not g.locator("#room").is_visible()
     h.get_by_role("button",name="Approve & remember").click();g.locator("#room").wait_for()
-    h.get_by_role("button",name="Forget").first.wait_for()
+    h.locator("#native-room-trust > summary").click()
+    h.locator("#native-trust-room").get_by_role("button",name="Forget").first.wait_for()
     h.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
     # Guest explicitly opted in on joining and host explicitly remembered it.
     # Mutual signed proof plus the encrypted grant creates the host pair.
@@ -86,6 +87,10 @@ try:
     print("Native host + browser remembered PIN login: PASS",flush=True)
     assert h.locator("#requests .request").count()==0
     g.get_by_text("Remembered device · auto-accept on",exact=True).wait_for()
+    g.locator("#device-history-open").click()
+    g.locator("#device-history-list").get_by_text("Native host",exact=True).wait_for()
+    g.locator("#device-history-close").click()
+    g.locator("#native-room-trust > summary").click()
     g.locator("#native-trust-room").get_by_role("button",name="Forget").click()
     g.get_by_role("button",name="Remember & auto-accept files").wait_for()
     h.locator("#files").set_input_files({"name":"host-forgotten.bin","mimeType":"application/octet-stream","buffer":b"manual after forget"})
@@ -99,6 +104,8 @@ try:
     assert not impostor.locator("#room").is_visible()
     h.get_by_role("button",name="Decline").click();impostor.locator("#setup").wait_for()
     # Revoke and verify the remembered device again needs approval.
+    if not h.locator("#native-room-trust").evaluate("(d)=>d.open"):
+        h.locator("#native-room-trust > summary").click()
     h.locator("#native-trust-room").get_by_role("button",name="Forget").click()
     h.locator("#native-trust-room").get_by_text("No remembered",exact=False).wait_for()
     request(g);h.get_by_text("Verified device ID",exact=False).wait_for()

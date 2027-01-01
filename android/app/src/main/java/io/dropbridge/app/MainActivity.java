@@ -186,6 +186,12 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     private ActivityResultLauncher<String> savePicker;
     private ActivityResultLauncher<Uri> folderPicker;
     private boolean lanFirst=true;
+    // Preference for the next room only. Never tear down an active session.
+    private String connectionPreference="auto";
+    private boolean rememberedExpanded=false;
+    private final Set<String> historySeenThisRoom=new LinkedHashSet<>();
+    private LinearLayout rememberedHomeBox;
+
     private final ArrayList<String> autoLanCandidates=new ArrayList<>();
     private int autoLanIndex;
 
@@ -199,6 +205,9 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         autoAcceptFiles=prefs.getBoolean("autoAcceptFiles",true);autoSendAttachments=prefs.getBoolean("autoSendAttachments",false);
         autoAcceptJoins=prefs.getBoolean("autoAcceptJoins",true);autoTransfers=prefs.getBoolean("autoTransfers",true);
         lanFirst=prefs.getBoolean("lanFirst",true);
+        connectionPreference=prefs.getString("connectionPreference",lanFirst?"auto":"online");
+        if(!java.util.Arrays.asList("auto","online","host","join").contains(connectionPreference))connectionPreference="auto";
+        lanFirst=!"online".equals(connectionPreference);
         mode=prefs.getString("mode","Normal");
         if(!java.util.Arrays.asList("Normal","Chat","Clipboard").contains(mode))mode="Normal";
         try {
@@ -542,6 +551,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         b.setPadding(0,dp(5),0,dp(5));return b;
     }
     private void checkAppUpdates(boolean silent) {
+        if(getPackageName().endsWith(".preview")){if(!silent)notifyUser("Preview builds do not install production updates.");return;}
         if(updates==null||updateChecking||isFinishing()||isDestroyed())return;
         updateChecking=true;
         updates.check((release,error)->ui.post(()->{
@@ -658,22 +668,47 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         if(!(inRoom&&tab==HOME_TAB&&!chatOpen)){
             Button modeButton=action(mode+" ▾",false,this::showModePicker);modeButton.setContentDescription("Switch app mode");top.addView(modeButton);space(top,5);
             top.addView(settingsIcon(inRoom?this::showRoomMenu:this::showSettings,inRoom?"Settings and room menu":"Settings"),lp(dp(48),dp(48)));
-            space(top,3);Button guide=action("",false,this::showFeatureGuide);
-            guide.setContentDescription("Open feature guide");guide.setPadding(0,0,0,0);
-            Drawable book=androidx.core.content.ContextCompat.getDrawable(this,R.drawable.ic_guide);
-            if(book!=null){book=book.mutate();book.setTint(palette.ink);book.setBounds(0,0,dp(24),dp(24));guide.setCompoundDrawables(null,book,null,null);}
+            space(top,3);ImageView guide=settingsIcon(this::showFeatureGuide,"Open feature guide");
+            guide.setImageResource(R.drawable.ic_guide);
             top.addView(guide,lp(dp(46),dp(48)));
         }
         add(header,top);
         if(!chatOpen){
-            LinearLayout tip=row();tip.setGravity(Gravity.CENTER_VERTICAL);
-            tip.addView(label("Best speed on the same Wi-Fi · LAN first",11,text,false),new LinearLayout.LayoutParams(0,WRAP,1));
-            Button apply=action(lanFirst?"LAN preferred ✓":"Use LAN first",false,()->{
-                lanFirst=true;prefs.edit().putBoolean("lanFirst",true).apply();
-                notifyUser("LAN preferred for new rooms.");render();
-            });apply.setContentDescription("Apply LAN preference");tip.addView(apply);add(header,tip);
+            LinearLayout tip=column();
+            TextView hint=label("For best speed on the same Wi-Fi, use LAN.",11,text,false);add(tip,hint);
+            gap(tip,5);LinearLayout controls=row();
+            Button connection=action("Connection · "+connectionLabel()+" ▾",false,()->{});
+            connection.setContentDescription("Connection mode");connection.setOnClickListener(v->showConnectionMenu(v));
+            weighted(controls,connection);space(controls,7);
+            Button apply=action("host".equals(connectionPreference)?"Switch to Auto":"Use LAN",false,()->{
+                setConnectionPreference("host".equals(connectionPreference)?"auto":"host");
+                notifyUser("Connection preference saved for the next room.");render();
+            });apply.setContentDescription("Apply LAN preference");weighted(controls,apply);add(tip,controls);add(header,tip);
         }
         return header;
+    }
+    private String connectionLabel(){
+        switch(connectionPreference){case "online":return "Online";case "host":return "Host LAN";case "join":return "Join LAN";default:return "Auto";}
+    }
+    private void setConnectionPreference(String value){
+        if(!java.util.Arrays.asList("auto","online","host","join").contains(value))return;
+        connectionPreference=value;lanFirst=!"online".equals(value);
+        prefs.edit().putString("connectionPreference",value).putBoolean("lanFirst",lanFirst).apply();
+    }
+    private void showConnectionMenu(View anchor){
+        LinearLayout options=column();options.setPadding(dp(8),dp(8),dp(12),dp(12));options.setBackground(block(card,14,4));
+        android.widget.PopupWindow popup=new android.widget.PopupWindow(options,Math.min(dp(280),getResources().getDisplayMetrics().widthPixels-dp(32)),WRAP,true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));popup.setOutsideTouchable(true);popup.setElevation(dp(5));
+        String[] values={"auto","online","host","join"};
+        String[] labels={"Auto · LAN first, online fallback","Online · remote devices","Host offline LAN","Join offline LAN"};
+        for(int i=0;i<values.length;i++){
+            final String value=values[i];
+            add(options,action((value.equals(connectionPreference)?"✓ ":"")+labels[i],false,()->{
+                popup.dismiss();setConnectionPreference(value);render();
+                notifyUser(inRoom?"Saved for the next room. Current room stays connected.":"Connection mode saved.");
+            }));gap(options,5);
+        }
+        popup.showAsDropDown(anchor);
     }
     private void setModeInternal(String next){mode=next;prefs.edit().putString("mode",mode).apply();}
     private void showModePicker() {
@@ -817,7 +852,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         }
         LinearLayout quick=panel();add(quick,heading("Connect a device"));gap(quick,7);
         add(quick,muted("Private rooms. No account needed."));gap(quick,13);
-        Button create=action("Create room",true,this::startPreferredRoom);add(quick,create);buttonEnabled(create,!busy());
+        Button create=action("join".equals(connectionPreference)?"Join offline LAN":"host".equals(connectionPreference)?"Host offline LAN":"Create room",true,this::startPreferredRoom);add(quick,create);buttonEnabled(create,!busy());
         gap(quick,9);Button receive=action("Receive directly",false,this::receiveDirectly);add(quick,receive);buttonEnabled(receive,!busy());
         gap(quick,6);Button options=action(expandedJoin?"Hide other join options ↑":"Other join options ↓",false,()->{expandedJoin=!expandedJoin;render();});add(quick,options);
         if(expandedJoin){
@@ -858,8 +893,11 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         if((offlineHosting||hotspotJoining)&&!inRoom)add(local,destructive("Stop local network",()->{offlineHosting=hotspotJoining=nearbyVisible=false;session.endRoom();status="Disconnected";offlineStatus="";render();}));
         }
         add(body,local);gap(body,10);
-        LinearLayout trusted=panel();rememberedSection=trusted;add(trusted,heading("Remembered devices"));homeTrustBox=column();gap(trusted,8);add(trusted,homeTrustBox);fillRemembered(homeTrustBox,true);add(body,trusted);gap(body,10);
-        add(body,action("Open received files",false,this::showStoredFiles));
+        LinearLayout trusted=panel();rememberedSection=trusted;
+        Button toggle=action("Remembered devices "+(rememberedExpanded?"↑":"↓"),false,()->{rememberedExpanded=!rememberedExpanded;render();});
+        toggle.setContentDescription("Toggle remembered devices");add(trusted,toggle);
+        homeTrustBox=column();if(rememberedExpanded){gap(trusted,8);add(trusted,homeTrustBox);fillRemembered(homeTrustBox,true);}
+        add(body,trusted);
     }
     private void receiveDirectly(){
         if(!inRoom&&!busy())startPreferredRoom();
@@ -882,7 +920,9 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     }
     private void startPreferredRoom() {
         if(busy()||offlineHosting)return;
-        if(!lanFirst){startRoom(ONLINE);return;}
+        if("online".equals(connectionPreference)){startRoom(ONLINE);return;}
+        if("host".equals(connectionPreference)){chooseLanHost();return;}
+        if("join".equals(connectionPreference)){privateJoinDialog();return;}
         autoLanCandidates.clear();autoLanIndex=0;
         for(String address:nearby.availableAddresses())if(!address.startsWith("169.254."))autoLanCandidates.add(address);
         if(autoLanCandidates.isEmpty()){startRoom(ONLINE);return;}
@@ -1032,6 +1072,55 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         }catch(RuntimeException e){return false;}
     }
 
+    private void showTossSheet(String title,View content,String primaryTitle,Runnable primaryAction,String extraTitle,Runnable extraAction){
+        android.app.Dialog sheet=new android.app.Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box=column();box.setBackground(block(card,18,5));box.setPadding(dp(14),dp(14),dp(19),dp(19));
+        add(box,heading(title));gap(box,9);
+        if(content.getParent()!=null)((ViewGroup)content.getParent()).removeView(content);
+        box.addView(content,new LinearLayout.LayoutParams(MATCH,0,1));
+        gap(box,10);LinearLayout actions=row();
+        if(extraTitle!=null){weighted(actions,action(extraTitle,false,()->{sheet.dismiss();if(extraAction!=null)extraAction.run();}));space(actions,6);}
+        if(primaryAction!=null){weighted(actions,action("Cancel",false,sheet::dismiss));space(actions,6);}
+        weighted(actions,action(primaryTitle,true,()->{sheet.dismiss();if(primaryAction!=null)primaryAction.run();}));add(box,actions);
+        sheet.setContentView(box);
+        Window window=sheet.getWindow();if(window!=null){
+            window.setBackgroundDrawableResource(android.R.color.transparent);
+            int width=Math.min(getResources().getDisplayMetrics().widthPixels-dp(28),dp(520));
+            int height=Math.min(getResources().getDisplayMetrics().heightPixels-dp(70),dp(650));
+            window.setLayout(width,Math.max(dp(200),height));
+        }
+        sheet.show();
+    }
+    private void showDeviceHistory(){
+        LinearLayout content=column();content.setPadding(dp(10),dp(7),dp(10),dp(7));
+        org.json.JSONArray history;
+        try{history=new org.json.JSONArray(prefs.getString("deviceHistory","[]"));}catch(Exception e){history=new org.json.JSONArray();}
+        if(history.length()==0)add(content,muted("No verified connections recorded yet."));
+        for(int i=0;i<history.length();i++){
+            org.json.JSONObject entry=history.optJSONObject(i);if(entry==null)continue;
+            LinearLayout item=column();item.setBackground(shape(incoming,11,0));item.setPadding(dp(11),dp(9),dp(11),dp(9));
+            add(item,label(entry.optString("name","Device"),15,text,true));
+            add(item,muted(java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(entry.optLong("seen")))));
+            String id=entry.optString("id");if(id.length()>12)add(item,muted("ID · "+id.substring(0,12)));
+            add(content,item);gap(content,6);
+        }
+        ScrollView scroll=new ScrollView(this);scroll.addView(content);
+        showTossSheet("Connection history",scroll,"Close",null,null,null);
+    }
+    private void recordDeviceHistory(List<RoomClient.Peer> list){
+        org.json.JSONArray old;
+        try{old=new org.json.JSONArray(prefs.getString("deviceHistory","[]"));}catch(Exception e){old=new org.json.JSONArray();}
+        LinkedHashMap<String,org.json.JSONObject> records=new LinkedHashMap<>();
+        for(RoomClient.Peer peer:list)if(peer.ready&&safe(peer.fingerprint).length()==64&&historySeenThisRoom.add(peer.fingerprint)){
+            try{org.json.JSONObject o=new org.json.JSONObject();o.put("id",peer.fingerprint);o.put("name",peer.name);o.put("seen",System.currentTimeMillis());records.put(peer.fingerprint,o);}catch(Exception ignored){}
+        }
+        if(records.isEmpty())return;
+        if(records.isEmpty())return;
+        for(int i=0;i<old.length()&&records.size()<50;i++){org.json.JSONObject o=old.optJSONObject(i);if(o!=null&&!records.containsKey(o.optString("id")))records.put(o.optString("id"),o);}
+        org.json.JSONArray out=new org.json.JSONArray();for(org.json.JSONObject o:records.values())if(out.length()<50)out.put(o);
+        prefs.edit().putString("deviceHistory",out.toString()).apply();
+    }
     private void showSettings() {
         if(nameInput!=null)saveName();
         LinearLayout fields=column();fields.setPadding(dp(20),dp(10),dp(20),dp(12));
@@ -1047,8 +1136,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             }
         };
         theme.setAdapter(choices);theme.setSelection(TossTheme.index(palette.id,dark));theme.setBackground(block(card,12,3));theme.setMinimumHeight(dp(52));add(fields,theme);
-        gap(fields,10);Switch lan=clipboardSwitch("Prefer LAN for new rooms",lanFirst);add(fields,lan);
-        add(fields,muted("Online rooms remain available for remote devices. Changing this does not move an active room."));
+        gap(fields,10);add(fields,muted("Connection mode is available in the header. Changes apply to the next room."));
         gap(fields,10);add(fields,label("App updates",15,text,true));
         add(fields,action(availableUpdate==null?"Check for updates":"Update to "+availableUpdate.version,false,()->{
             if(availableUpdate==null){checkAppUpdates(false);}else offerAppUpdate();
@@ -1075,10 +1163,8 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         add(fields,muted("Android 10+ blocks reading clipboard outside the focused app, even when it runs in the background. Use Android's Share menu to send outside content. Clipboard settings are private-room only and require selected remembered devices. Likely secrets are skipped; no filter catches everything."));
         if(!inRoom){clipOut.setEnabled(false);clipIn.setEnabled(false);words.setEnabled(false);}
         ScrollView wrapper=new ScrollView(this);wrapper.addView(fields);
-        dialog().setTitle("Settings").setView(wrapper)
-            .setPositiveButton("Apply",(d,w)->{
+        showTossSheet("Settings",wrapper,"Apply",()->{
                 palette=TossTheme.of(TossTheme.IDS[theme.getSelectedItemPosition()],dark);dark=palette.dark;enabledSound=audio.isChecked();rememberJoin=remember.isChecked();
-                lanFirst=lan.isChecked();prefs.edit().putBoolean("lanFirst",lanFirst).apply();
                 autoTransfers=transferAuto.isChecked();autoAcceptFiles=fileAuto.isChecked();autoAcceptJoins=joinAuto.isChecked();autoSendAttachments=sendAuto.isChecked();
                 String title=trimName(name.getText().toString());displayName=title.isEmpty()?defaultDeviceName():title;client.setDeviceName(displayName);
                 prefs.edit().putString("name",displayName).putBoolean("dark",dark).putString("theme",palette.id).putBoolean("sounds",enabledSound).putBoolean("rememberJoin",rememberJoin).putBoolean("autoAcceptFiles",autoAcceptFiles).putBoolean("autoTransfers",autoTransfers).putBoolean("autoAcceptJoins",autoAcceptJoins).putBoolean("autoSendAttachments",autoSendAttachments).apply();
@@ -1092,7 +1178,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
                 }
                 render();if(enabledSound)ping();
                 updateRoomNotification();
-            }).setNeutralButton("About / licenses",(d,w)->showAbout()).setNegativeButton("Cancel",null).show();
+            }, "About",this::showAbout);
     }
 
     private void showSaveLocation(){
@@ -1132,7 +1218,9 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             String[] ids={"hinglish","en","hi","es","fr","ar"};
             String[] labels=new String[ids.length];for(int i=0;i<ids.length;i++)labels[i]=data.getJSONObject(ids[i]).getString("label");
             LinearLayout content=column();content.setPadding(dp(18),dp(8),dp(18),dp(12));
-            add(content,muted("Language"));Spinner language=new Spinner(this);language.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));add(content,language);
+            add(content,muted("Language"));Spinner language=new Spinner(this);
+            language.setBackground(block(card,12,3));language.setMinimumHeight(dp(48));language.setPadding(dp(12),dp(5),dp(12),dp(7));
+            language.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));add(content,language);
             LinearLayout topics=column();add(content,topics);
             Runnable renderGuide=()->{
                 int index=language.getSelectedItemPosition();if(index<0)return;
@@ -1154,7 +1242,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
                 public void onNothingSelected(android.widget.AdapterView<?> parent){}
             });renderGuide.run();
             ScrollView scroll=new ScrollView(this);scroll.addView(content);
-            dialog().setTitle("DropBridge guide").setView(scroll).setPositiveButton("Close",null).show();
+            showTossSheet("DropBridge guide",scroll,"Close",null,null,null);
         }catch(Exception e){notifyUser("Guide unavailable.");}
     }
     private void showAbout() {
@@ -1191,12 +1279,17 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         if(host){
             inviteBox=column();gap(device,10);add(device,inviteBox);fillInvite();
         }
-        gap(device,10);add(device,heading("Connected devices"));gap(device,7);
+        gap(device,10);LinearLayout connectedHeader=row();
+        weighted(connectedHeader,heading("Connected devices"));
+        ImageView history=settingsIcon(this::showDeviceHistory,"Connection history");
+        history.setImageResource(R.drawable.ic_history);connectedHeader.addView(history,lp(dp(46),dp(46)));
+        add(device,connectedHeader);gap(device,7);
         peerBox=column();add(device,peerBox);fillPeers();
         add(body,device);gap(body,12);
-        LinearLayout trusted=panel();add(trusted,heading("Remembered devices"));gap(trusted,6);
-        add(trusted,muted("Remembered devices retain trust. Adjust automatic joining and file acceptance in Settings."));
-        trustBox=column();gap(trusted,9);add(trusted,trustBox);fillRemembered(trustBox,false);
+        LinearLayout trusted=panel();
+        add(trusted,action("Remembered devices "+(rememberedExpanded?"↑":"↓"),false,()->{rememberedExpanded=!rememberedExpanded;render();}));
+        trustBox=column();
+        if(rememberedExpanded){gap(trusted,6);add(trusted,muted("Forgetting revokes future automatic acceptance."));gap(trusted,8);add(trusted,trustBox);fillRemembered(trustBox,false);}
         add(body,trusted);
     }
     private void fillInvite() {
@@ -1328,9 +1421,14 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             try { List<RoomClient.Remembered> all=client.remembered();if(all!=null)remembered.addAll(all); }catch(RuntimeException ignored){}
         }
         if(remembered.isEmpty()){add(list,muted("No remembered devices yet."));return;}
-        for(RoomClient.Remembered device:remembered) {
+        LinkedHashMap<String,RoomClient.Remembered> unique=new LinkedHashMap<>();
+        for(RoomClient.Remembered d:remembered){
+            RoomClient.Remembered old=unique.get(d.id);
+            if(old==null||(d.host&&!safe(d.handle).isEmpty()&&(!old.host||safe(old.handle).isEmpty())))unique.put(d.id,d);
+        }
+        for(RoomClient.Remembered device:unique.values()) {
             LinearLayout item=column();item.setPadding(dp(11),dp(9),dp(11),dp(9));item.setBackground(shape(incoming,11,0));
-            add(item,label(device.name,14,text,true));add(item,muted(device.host?"Remembered host":"Remembered device"));
+            add(item,label(device.name,14,text,true));add(item,muted((device.host?"Remembered host":"Remembered device")+" · "+device.id.substring(0,Math.min(12,device.id.length()))));
             LinearLayout actions=row();
             if(home&&device.host&&!safe(device.handle).isEmpty()){
                 weighted(actions,action("Join with PIN",true,()->trustedJoinDialog(device)));space(actions,6);
@@ -1920,7 +2018,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         clearRoomState();cancelRoomNotification();status="Disconnected";detail="";render();
     }
     private void clearRoomState() {
-        inRoom=host=chatOpen=false;awaitExternalHost=false;directSharePeer=pendingExternalPeer="";externalPeerGeneration++;pickerAutoArmed=chatPickerAutoArmed=false;nearbyVisible=false;qrExpanded=true;chatConversation="all";chatConversationTouched=false;chatUnreadByConversation.clear();chatDrafts.clear();activeInvite=roomCode=roomPin=trustedPin=verification="";
+        inRoom=host=chatOpen=false;historySeenThisRoom.clear();awaitExternalHost=false;directSharePeer=pendingExternalPeer="";externalPeerGeneration++;pickerAutoArmed=chatPickerAutoArmed=false;nearbyVisible=false;qrExpanded=true;chatConversation="all";chatConversationTouched=false;chatUnreadByConversation.clear();chatDrafts.clear();activeInvite=roomCode=roomPin=trustedPin=verification="";
         qrBitmap=null;qrValue="";peers.clear();requests.clear();requestRemember.clear();selected.clear();recipientTouched=false;transfers.clear();chats.clear();sounded.clear();chatUnread=0;chatDraft="";
         tab=1;clipboardSend=clipboardReceive=clipboardWords=false;clipboardNote="";clipboardSendScope.clear();clipboardReceiveScope.clear();stopClipboardWatcher();
     }
@@ -1981,6 +2079,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         Set<String> previouslyReady=new LinkedHashSet<>();
         for(RoomClient.Peer p:peers)if(p.ready)previouslyReady.add(p.id);
         peers.clear();if(list!=null)peers.addAll(list);
+        if(inRoom)recordDeviceHistory(peers);
         if(inRoom)for(RoomClient.Peer p:peers)if(p.ready&&!previouslyReady.contains(p.id)){connectedPulse(p.name);break;}
         Set<String> present=new LinkedHashSet<>();for(RoomClient.Peer p:peers)present.add(p.id);
         selected.retainAll(present);

@@ -10,6 +10,12 @@ DropBridge is an open-source web, Windows and native Android file-sharing app fo
 
 **V2.2.3** introduces the six persistent Toss, Dark, Indigo, Mint, Sunset and Mono themes on all three platforms, a centered Android Scan QR shortcut, and **Download all** in Transfers. Windows Explorer Send To now expands the QR automatically when a host needs a recipient, offers to the verified intended device without an extra Send click, and packages explicitly selected folders into bounded local ZIP snapshots. Completed received files can be exported as one ZIP, including chat attachments. Existing individual downloads remain available. Browsers/Windows package only downloads still available in the current room; files already saved directly to disk are excluded. Android can also export its persistent Received files inbox. Archives are formed locally, use bounded buffers, disambiguate duplicate names and never upload file data to the server.
 
+## V3.0.1 release candidate
+
+Connection mode is selectable from the top bar. The LAN shortcut toggles between LAN-first and Auto without interrupting an active room. Remembered devices start collapsed, and the Connected devices heading opens local history. Settings and the guide use the app theme. Received files remain available in Transfers.
+
+This is a source release candidate, not a published release. Android upgrades require the same private signing key as the official v3.0.0 APK and a higher version code. Windows upgrades can run the newer Setup over the existing per-user installation after quitting the tray app. The v3.0.0 Windows build has no pinned update-signing public key, so its in-app installer cannot install updates; use the official Setup manually. Do not merge a version bump until release publication is approved: the main-branch workflow can publish automatically.
+
 ## V3.0.0
 
 Native apps prefer a private LAN room when a suitable interface can be bound, and fall back to online if necessary. Use **Create online room** for remote or browser-only guests. Browser sessions still need a reachable signaling service; the LAN preference is not an offline web server.

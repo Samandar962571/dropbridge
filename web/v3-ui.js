@@ -1,6 +1,6 @@
 // Shared web / Windows UI. Browser directory handles stay in IndexedDB, never
 // send paths to the server. Native destinations are selected by the OS dialog.
-export function initV3({isNative,nativeCall,notice,getLan,setLan}) {
+export function initV3({isNative,nativeCall,notice,getLan,setLan,setConnection,getConnection}) {
  const $=id=>document.getElementById(id);
  const show=d=>{if(!d.open)d.showModal()};
  const close=d=>{if(d.open)d.close()};
@@ -104,8 +104,24 @@ export function initV3({isNative,nativeCall,notice,getLan,setLan}) {
  }
  $('guide-open').onclick=async()=>{try{await loadGuide();show(guide)}catch{notice('Guide could not be loaded.')}};
  $('guide-close').onclick=()=>close(guide);$('guide-language').onchange=renderGuide;
- $('lan-apply').onclick=async()=>{try{await setLan(true);$('lan-apply').textContent='LAN preferred ✓';notice('LAN preference saved for new connections.')}catch(e){notice('Could not save LAN preference: '+e.message)}};
- const updateLan=()=>{$('lan-apply').textContent=getLan()?'Click to apply LAN first · on':'Click to apply LAN first'};
+ // Connection mode changes are explicit and never interrupt an active room.
+ let connectionMode=getConnection(),connectionBusy=false;
+ const choice=$('connection-choice');
+ function updateLan(){
+  choice.value=connectionMode;
+  $('lan-apply').textContent=connectionMode==='host'||connectionMode==='lan'?'Switch to Auto':'Use LAN';
+ }
+ function setConnectionDisplay(value){connectionMode=value;updateLan()}
+ async function changeConnection(value){
+  if(connectionBusy)return;
+  connectionBusy=true;choice.disabled=true;$('lan-apply').disabled=true;
+  try{await setConnection(value);setConnectionDisplay(value)}
+  catch(e){notice('Could not change connection: '+e.message);updateLan()}
+  finally{connectionBusy=false;choice.disabled=false;$('lan-apply').disabled=false}
+ }
+ for(const option of [...choice.options])if(isNative?option.value==='lan':option.value==='host'||option.value==='join')option.remove();
+ choice.onchange=()=>changeConnection(choice.value);
+ $('lan-apply').onclick=()=>changeConnection(connectionMode==='host'||connectionMode==='lan'?'auto':isNative?'host':'lan');
  updateLan();loadLocation();
- return {writer,saveBlob,updateLan};
+ return {writer,saveBlob,updateLan,setConnectionDisplay};
 }

@@ -86,7 +86,13 @@ public class MainActivityUiTest {
                 root=activity.getWindow().getDecorView();
                 byText(root,"Hide nearby & offline options ↑").performClick();
                 root=activity.getWindow().getDecorView();
-                assertTrue(containsText(root,"Open received files"));
+                assertFalse("Received files live under Transfers, not the home screen",containsText(root,"Open received files"));
+                assertNotNull(byDescription(root,"Connection mode"));
+                View remembered=byDescription(root,"Toggle remembered devices");assertNotNull(remembered);
+                remembered.performClick();root=activity.getWindow().getDecorView();
+                assertTrue(containsText(root,"Remembered devices ↑"));
+                byDescription(root,"Toggle remembered devices").performClick();
+                root=activity.getWindow().getDecorView();assertTrue(containsText(root,"Remembered devices ↓"));
                 assertFalse("MainActivity must be native, not a WebView wrapper",hasWebView(root));
             });
         }

@@ -28,10 +28,10 @@ MAX_ROOMS = 100
 # runs out. Quotas pace the existing bounded stream; the server never queues a
 # complete file. The shared rate also limits load across rooms.
 MIB = 1024 * 1024
-RELAY_FILE_LIMIT = (256 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 50) * MIB
-RELAY_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_BYTES_PER_MINUTE", str(120 * MIB))))
-RELAY_GLOBAL_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_GLOBAL_BYTES_PER_MINUTE", str(480 * MIB))))
-RELAY_SENDER_BURST = 2 * MIB
+RELAY_FILE_LIMIT = (1024 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 50) * MIB
+RELAY_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_BYTES_PER_MINUTE", str((32 * 60 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 120) * MIB))))
+RELAY_GLOBAL_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_GLOBAL_BYTES_PER_MINUTE", str((64 * 60 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 480) * MIB))))
+RELAY_SENDER_BURST = (4 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 2) * MIB
 RELAY_GLOBAL_BURST = 8 * MIB
 
 class BytePacer:
@@ -316,7 +316,7 @@ async def websocket(request):
     await ws.prepare(request); SOCKETS.add(ws)
     room=member=None
     suspend_ok=True
-    recent=deque()
+    recent=deque(); recent_binary=deque()
     relay_pacer=BytePacer(RELAY_BYTES_PER_MINUTE, RELAY_SENDER_BURST)
     shared_pacer=request.app[RELAY_PACER]
     try:
@@ -421,9 +421,13 @@ async def websocket(request):
         async for msg in ws:
             if room["members"].get(pid) is not member: break
             now=time.monotonic()
-            while recent and recent[0]<now-1: recent.popleft()
-            recent.append(now)
-            if len(recent)>250:
+            # LAN file frames are 48 KiB; 32 MiB/s needs ~683 frames/s.
+            # Keep control-message limits and the public relay limit unchanged.
+            history=recent_binary if os.getenv("DROPBRIDGE_LAN_MODE")=="1" and msg.type==WSMsgType.BINARY else recent
+            limit=1000 if history is recent_binary else 250
+            while history and history[0]<now-1: history.popleft()
+            history.append(now)
+            if len(history)>limit:
                 suspend_ok=False; await send(ws,{"t":"error","message":"Message rate limit"});break
             if msg.type==WSMsgType.BINARY:
                 # The server only routes ciphertext. The source ID is assigned here,
@@ -545,7 +549,7 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":"2.2.3","rooms":len(ROOMS)})
+async def health(request): return web.json_response({"ok":True,"version":"3.0.0","rooms":len(ROOMS)})
 async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT,"lanMode":os.getenv("DROPBRIDGE_LAN_MODE")=="1"})
 def make_app(*,nearby_broker=None):
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)

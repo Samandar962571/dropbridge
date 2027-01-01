@@ -94,6 +94,12 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     private static final Pattern PIN = Pattern.compile("[0-9]{4}");
     private static final int MAX_TEXT = 16000, MAX_FILES = 20;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private AppUpdates updates;
+    private AppUpdates.Release availableUpdate;
+    private File pendingUpdate;
+    private String pendingUpdateVersion;
+    private ActivityResultLauncher<Intent> installPermission;
+    private boolean updateChecking, updateDownloading;
     private final ArrayList<RoomClient.Peer> peers = new ArrayList<>();
     private final ArrayList<RoomClient.JoinRequest> requests = new ArrayList<>();
     private final Map<String,Boolean> requestRemember=new LinkedHashMap<>();
@@ -125,7 +131,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     private boolean wideLayout;
     private LinearLayout shell, rememberedSection;
     private static final int HOME_TAB=-1;
-    private boolean autoAcceptFiles, autoAcceptJoins, qrExpanded=true, expandedJoin, expandedOffline, nearbyVisible;
+    private boolean autoAcceptFiles, autoAcceptJoins, autoTransfers, autoHostPending, expandedNearby, qrExpanded=true, expandedJoin, expandedOffline, nearbyVisible;
     private String mode="Normal", chatConversation="all";
     private TextView chatTargetView;
     private LinearLayout nearbyDeviceBox;
@@ -178,6 +184,10 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     private ActivityResultLauncher<String[]> filePicker, chatFilePicker;
     private ActivityResultLauncher<PickVisualMediaRequest> mediaPicker, chatMediaPicker;
     private ActivityResultLauncher<String> savePicker;
+    private ActivityResultLauncher<Uri> folderPicker;
+    private boolean lanFirst=true;
+    private final ArrayList<String> autoLanCandidates=new ArrayList<>();
+    private int autoLanIndex;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -187,7 +197,8 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         enabledSound = prefs.getBoolean("sounds", true);
         rememberJoin = prefs.getBoolean("rememberJoin", true);
         autoAcceptFiles=prefs.getBoolean("autoAcceptFiles",true);autoSendAttachments=prefs.getBoolean("autoSendAttachments",false);
-        autoAcceptJoins=prefs.getBoolean("autoAcceptJoins",true);
+        autoAcceptJoins=prefs.getBoolean("autoAcceptJoins",true);autoTransfers=prefs.getBoolean("autoTransfers",true);
+        lanFirst=prefs.getBoolean("lanFirst",true);
         mode=prefs.getString("mode","Normal");
         if(!java.util.Arrays.asList("Normal","Chat","Clipboard").contains(mode))mode="Normal";
         try {
@@ -200,6 +211,9 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         displayName = prefs.getString("name", null);
         if(displayName==null||trimName(displayName).isEmpty()){displayName=defaultDeviceName();prefs.edit().putString("name",displayName).apply();}
         registerLaunchers();
+        updates=new AppUpdates(this);
+        long last=prefs.getLong("lastUpdateCheck",0);
+        if(System.currentTimeMillis()-last>24L*3600*1000)ui.postDelayed(()->checkAppUpdates(true),3000);
         session = RoomSession.get(this);
         nearby = session.nearby;
         client = session.client;
@@ -291,12 +305,27 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         }
     }
     private void registerLaunchers() {
+        installPermission=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
+            File file=pendingUpdate;String version=pendingUpdateVersion;pendingUpdate=null;pendingUpdateVersion=null;
+            if(file!=null&&version!=null){
+                if(getPackageManager().canRequestPackageInstalls())installVerifiedUpdate(file,version);
+                else notifyUser("Install permission was not granted.");
+            }
+        });
         scan = registerForActivityResult(new ScanContract(), result -> {
             String value = result.getContents();
             if (value != null) handleScanned(value);
         });
         filePicker = registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(),this::onPickedFiles);
         chatFilePicker = registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(),this::onPickedChatFiles);
+        folderPicker=registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), uri->{
+            if(uri==null)return;
+            try{
+                getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                prefs.edit().putString("saveTree",uri.toString()).putBoolean("customSave",true).apply();
+                notifyUser("Custom save folder selected.");
+            }catch(RuntimeException e){notifyUser("Folder permission was not granted. Always ask remains available.");}
+        });
         savePicker = registerForActivityResult(new ActivityResultContracts.CreateDocument("application/octet-stream"), destination -> {
             final Uri source = pendingSave; pendingSave = null;
             if (destination != null && source != null) exportFile(source, destination);
@@ -512,6 +541,63 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         b.setButtonTintList(android.content.res.ColorStateList.valueOf(dark?palette.c:palette.accent));
         b.setPadding(0,dp(5),0,dp(5));return b;
     }
+    private void checkAppUpdates(boolean silent) {
+        if(updates==null||updateChecking||isFinishing()||isDestroyed())return;
+        updateChecking=true;
+        updates.check((release,error)->ui.post(()->{
+            updateChecking=false;
+            if(isFinishing()||isDestroyed())return;
+            if(error==null){
+                availableUpdate=release;prefs.edit().putLong("lastUpdateCheck",System.currentTimeMillis()).apply();
+                if(!silent)notifyUser(release==null?"You are on the latest stable version.":"Update "+release.version+" is available.");
+                if(!inRoom&&!busy())render();
+            }else if(!silent)notifyUser("Could not check for updates. Check your internet connection.");
+        }));
+    }
+    private void offerAppUpdate() {
+        if(inRoom||busy()){notifyUser("Leave the room before installing an update.");return;}
+        if(availableUpdate==null){checkAppUpdates(false);return;}
+        AppUpdates.Release release=availableUpdate;
+        dialog().setTitle("DropBridge "+release.version)
+            .setMessage("Download the official update in DropBridge? Android may ask you to confirm installation.")
+            .setPositiveButton("Download update",(d,w)->downloadAppUpdate(release))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void downloadAppUpdate(AppUpdates.Release release) {
+        if(updateDownloading||inRoom||busy())return;
+        updateDownloading=true;
+        android.app.ProgressDialog progress=new android.app.ProgressDialog(this);
+        progress.setTitle("Downloading update");progress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        progress.setIndeterminate(true);progress.setCancelable(false);progress.show();
+        final long[] last={0};
+        updates.download(release,(n,total)->{
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(now-last[0]<200&&n!=total)return;last[0]=now;
+            ui.post(()->{if(!isFinishing()&&!isDestroyed()&&total>0){progress.setIndeterminate(false);progress.setMax(100);progress.setProgress((int)(100*n/total));}});
+        },(file,error)->ui.post(()->{
+            updateDownloading=false;
+            if(isFinishing()||isDestroyed())return;
+            if(progress.isShowing())progress.dismiss();
+            if(error!=null){notifyUser("Update failed verification or download. Nothing was installed.");return;}
+            if(inRoom||busy()){notifyUser("Update downloaded. Leave the room before installing.");return;}
+            dialog().setTitle("Update verified").setMessage("Install DropBridge "+release.version+" now?")
+                .setPositiveButton("Install",(d,w)->requestUpdateInstall(file,release.version))
+                .setNegativeButton("Later",null).show();
+        }));
+    }
+    private void requestUpdateInstall(File file,String version) {
+        if(inRoom||busy()){notifyUser("Leave the room before installing.");return;}
+        if(!getPackageManager().canRequestPackageInstalls()){
+            pendingUpdate=file;pendingUpdateVersion=version;
+            try{installPermission.launch(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}
+            catch(RuntimeException e){pendingUpdate=null;pendingUpdateVersion=null;notifyUser("Unable to open install permission settings.");}
+        }else installVerifiedUpdate(file,version);
+    }
+    private void installVerifiedUpdate(File file,String version) {
+        if(inRoom||busy()){notifyUser("Leave the room before installing.");return;}
+        try{startActivity(updates.installIntent(file,version));}
+        catch(Exception e){notifyUser("Update could not be verified or installed.");}
+    }
     private void notifyUser(String message) {
         if (message != null && !message.isEmpty() && !isFinishing()) Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
     }
@@ -535,7 +621,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             Insets keyboard=insets.getInsets(WindowInsetsCompat.Type.ime());
             view.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,keyboard.bottom));return insets;
         });
-        setContentView(shell);ViewCompat.requestApplyInsets(shell);
+        shell.setClipChildren(false);shell.setClipToPadding(false);setContentView(shell);ViewCompat.requestApplyInsets(shell);
         if(wideLayout){shell.addView(makeTabs(),lp(dp(154),MATCH));shell.addView(root,new LinearLayout.LayoutParams(0,MATCH,1));}
         else shell.addView(root,new LinearLayout.LayoutParams(MATCH,0,1));
         add(root, makeHeader());
@@ -550,6 +636,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         else if(tab==0) renderDevices();
         else if(tab==2) renderTransfers();
         else renderSend();
+        add(body,label("Credits to KKM with Chiku",10,muted,false));
         if(!wideLayout)add(shell,makeTabs());
         updateActions();
     }
@@ -571,8 +658,21 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         if(!(inRoom&&tab==HOME_TAB&&!chatOpen)){
             Button modeButton=action(mode+" ▾",false,this::showModePicker);modeButton.setContentDescription("Switch app mode");top.addView(modeButton);space(top,5);
             top.addView(settingsIcon(inRoom?this::showRoomMenu:this::showSettings,inRoom?"Settings and room menu":"Settings"),lp(dp(48),dp(48)));
+            space(top,3);Button guide=action("",false,this::showFeatureGuide);
+            guide.setContentDescription("Open feature guide");guide.setPadding(0,0,0,0);
+            Drawable book=androidx.core.content.ContextCompat.getDrawable(this,R.drawable.ic_guide);
+            if(book!=null){book=book.mutate();book.setTint(palette.ink);book.setBounds(0,0,dp(24),dp(24));guide.setCompoundDrawables(null,book,null,null);}
+            top.addView(guide,lp(dp(46),dp(48)));
         }
         add(header,top);
+        if(!chatOpen){
+            LinearLayout tip=row();tip.setGravity(Gravity.CENTER_VERTICAL);
+            tip.addView(label("Best speed on the same Wi-Fi · LAN first",11,text,false),new LinearLayout.LayoutParams(0,WRAP,1));
+            Button apply=action(lanFirst?"LAN preferred ✓":"Use LAN first",false,()->{
+                lanFirst=true;prefs.edit().putBoolean("lanFirst",true).apply();
+                notifyUser("LAN preferred for new rooms.");render();
+            });apply.setContentDescription("Apply LAN preference");tip.addView(apply);add(header,tip);
+        }
         return header;
     }
     private void setModeInternal(String next){mode=next;prefs.edit().putString("mode",mode).apply();}
@@ -627,9 +727,14 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         nav.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout left=wideLayout?nav:row(),right=wideLayout?nav:row();
         if(!wideLayout){
+            // A separate circular button crosses the bar edge; its icon never
+            // crosses the circle boundary. Reserve space for the floating action.
+            nav.setClipChildren(false);nav.setClipToPadding(false);
             left.setGravity(Gravity.CENTER_VERTICAL);right.setGravity(Gravity.CENTER_VERTICAL);
             nav.addView(left,new LinearLayout.LayoutParams(0,WRAP,1));
-            nav.addView(scannerShortcut(),lp(dp(64),dp(60)));
+            LinearLayout.LayoutParams scanParams=lp(dp(66),dp(66));
+            scanParams.topMargin=-dp(20);scanParams.leftMargin=dp(3);scanParams.rightMargin=dp(3);
+            nav.addView(scannerShortcut(),scanParams);
             nav.addView(right,new LinearLayout.LayoutParams(0,WRAP,1));
         }
         String[] titles={"Home","Send","Chat","Transfers","Devices"};
@@ -643,8 +748,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(button,9,wideLayout?13:11,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             button.setPadding(dp(2),dp(5),dp(2),dp(5));button.setMinHeight(dp(48));
             button.setBackground(shape(i==active?palette.d:palette.nav,10,palette.nav));
-            button.setTextColor(i==active?palette.ink:0xfffff7d6);
-            button.setSelected(i==active);
+            button.setTextColor(i==active?palette.ink:0xfffff7d6);button.setSelected(i==active);
             buttonEnabled(button,inRoom||i==0||i==3||i==4);
             if(i==4)devicesTab=button;if(i==2)chatBadge=button;
             if(wideLayout){add(nav,button);gap(nav,6);if(i==2){add(nav,scannerShortcut());gap(nav,6);}}
@@ -653,13 +757,13 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         return nav;
     }
     private Button scannerShortcut(){
-        Button scanner=action("Scan QR",true,this::openScanner);
-        scanner.setContentDescription("Scan QR code");scanner.setTextSize(10);
-        scanner.setTextColor(palette.ink);scanner.setBackground(block(palette.a,17,4));
-        scanner.setGravity(Gravity.CENTER);scanner.setPadding(dp(3),dp(5),dp(7),dp(9));
+        Button scanner=action("",true,this::openScanner);
+        scanner.setContentDescription("Scan QR code");scanner.setText("");scanner.setMinWidth(0);scanner.setMinHeight(0);
+        scanner.setBackground(shape(palette.a,100, palette.outline));
+        scanner.setPadding(dp(19),dp(19),dp(19),dp(19));scanner.setGravity(Gravity.CENTER);
         Drawable scanIcon=androidx.core.content.ContextCompat.getDrawable(this,R.drawable.ic_scan_qr);
-        if(scanIcon!=null){scanIcon=scanIcon.mutate();scanIcon.setTint(palette.ink);scanIcon.setBounds(0,0,dp(23),dp(23));scanner.setCompoundDrawables(null,scanIcon,null,null);}
-        scanner.setCompoundDrawablePadding(dp(1));buttonEnabled(scanner,!inRoom&&!busy());return scanner;
+        if(scanIcon!=null){scanIcon=scanIcon.mutate();scanIcon.setTint(palette.ink);scanIcon.setBounds(0,0,dp(27),dp(27));scanner.setCompoundDrawables(null,scanIcon,null,null);}
+        buttonEnabled(scanner,!inRoom&&!busy());return scanner;
     }
     private void navigate(int destination){
         if(!inRoom){
@@ -707,12 +811,18 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             if(!busy()){gap(queued,7);add(queued,action("Scan receiver QR",true,this::openScanner));}
             add(body,queued);gap(body,10);
         }
+        if(availableUpdate!=null){
+            LinearLayout update=panel();add(update,heading("Update available · "+availableUpdate.version));
+            gap(update,6);add(update,action("Update DropBridge",true,this::offerAppUpdate));add(body,update);gap(body,10);
+        }
         LinearLayout quick=panel();add(quick,heading("Connect a device"));gap(quick,7);
         add(quick,muted("Private rooms. No account needed."));gap(quick,13);
-        Button create=action("Create online room",true,()->startRoom(ONLINE));add(quick,create);buttonEnabled(create,!busy());
+        Button create=action("Create room",true,this::startPreferredRoom);add(quick,create);buttonEnabled(create,!busy());
         gap(quick,9);Button receive=action("Receive directly",false,this::receiveDirectly);add(quick,receive);buttonEnabled(receive,!busy());
         gap(quick,6);Button options=action(expandedJoin?"Hide other join options ↑":"Other join options ↓",false,()->{expandedJoin=!expandedJoin;render();});add(quick,options);
         if(expandedJoin){
+            gap(quick,7);Button online=action("Create online room",false,()->startRoom(ONLINE));add(quick,online);buttonEnabled(online,!busy());
+            add(quick,muted("Use online for remote or browser-only guests."));
             gap(quick,9);inviteInput=entry("Paste invite link",inviteDraft,InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,300);
             watch(inviteInput,v->inviteDraft=v);add(quick,inviteInput);gap(quick,6);
             Button linkButton=action("Join invitation",false,()->interpretInvite(inviteDraft));add(quick,linkButton);buttonEnabled(linkButton,!busy());
@@ -725,7 +835,10 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             add(quick,muted("Compare verification numbers before connecting."));
         }
         add(body,quick);gap(body,10);
-        LinearLayout local=panel();add(local,heading("Nearby devices"));gap(local,6);
+        LinearLayout local=panel();
+        add(local,action(expandedNearby?"Hide nearby & offline options ↑":"Nearby & offline options ↓",false,()->{expandedNearby=!expandedNearby;render();}));
+        if(expandedNearby){
+        gap(local,6);add(local,heading("Nearby devices"));gap(local,6);
         add(local,muted("Find a visible DropBridge device on the same private network."));gap(local,10);
         Button discover=action(scanningNearby?"Finding devices…":"Find nearby devices",true,this::scanNearby);add(local,discover);buttonEnabled(discover,!busy()&&!scanningNearby);
         nearbyDeviceBox=column();add(local,nearbyDeviceBox);fillNearbyDevices();
@@ -743,15 +856,13 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         }
         nearbyStatusView=muted(offlineStatus);add(local,nearbyStatusView);
         if((offlineHosting||hotspotJoining)&&!inRoom)add(local,destructive("Stop local network",()->{offlineHosting=hotspotJoining=nearbyVisible=false;session.endRoom();status="Disconnected";offlineStatus="";render();}));
+        }
         add(body,local);gap(body,10);
         LinearLayout trusted=panel();rememberedSection=trusted;add(trusted,heading("Remembered devices"));homeTrustBox=column();gap(trusted,8);add(trusted,homeTrustBox);fillRemembered(homeTrustBox,true);add(body,trusted);gap(body,10);
         add(body,action("Open received files",false,this::showStoredFiles));
     }
     private void receiveDirectly(){
-        if(inRoom||busy())return;
-        dialog().setTitle("Receive directly").setMessage("Create an invitation QR for the sender. Approve their connection first, then accept the file transfer. More files can be sent in the same room.")
-            .setPositiveButton("Same Wi-Fi / LAN",(d,w)->{nearbyVisible=false;chooseLanHost();})
-            .setNeutralButton("Online room",(d,w)->startRoom(ONLINE)).setNegativeButton("Cancel",null).show();
+        if(!inRoom&&!busy())startPreferredRoom();
     }
     private void scanNearby(){
         if(busy()||scanningNearby||inRoom)return;
@@ -768,6 +879,29 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             if(busy()||inRoom)return;saveName();awaitExternalHost=!externalFiles.isEmpty();openingRoom=true;status="Connecting";detail="";base=device.baseUrl();render();
             session.prepareRoom();client.joinNearby(base,device.ticket,displayName,rememberJoin);
         });add(nearbyDeviceBox,join);buttonEnabled(join,!busy());}
+    }
+    private void startPreferredRoom() {
+        if(busy()||offlineHosting)return;
+        if(!lanFirst){startRoom(ONLINE);return;}
+        autoLanCandidates.clear();autoLanIndex=0;
+        for(String address:nearby.availableAddresses())if(!address.startsWith("169.254."))autoLanCandidates.add(address);
+        if(autoLanCandidates.isEmpty()){startRoom(ONLINE);return;}
+        saveName();tryNextLan();
+    }
+    private void tryNextLan(){
+        if(autoLanIndex>=autoLanCandidates.size()){
+            autoHostPending=false;offlineHosting=false;status="Disconnected";detail="";
+            notifyUser("LAN unavailable. Opening online room.");startRoom(ONLINE);return;
+        }
+        autoHostPending=true;offlineHosting=true;status="Connecting";detail="Checking private LAN";render();
+        session.prepareOfflineHost();nearby.hostOnLan(autoLanCandidates.get(autoLanIndex++));
+    }
+    boolean tryAutoOnlineFallback(String message) {
+        if(!autoHostPending)return false;
+        // Try every active private interface before falling back. A failed
+        // Wi-Fi/USB bind must not prevent a usable second LAN interface.
+        ui.post(()->{if(!inRoom&&autoHostPending)tryNextLan();});
+        return true;
     }
     private void startRoom(String origin) {
         if(busy())return;saveName();awaitExternalHost=false;base=origin;offlineHosting=!ONLINE.equals(origin);
@@ -799,8 +933,9 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     private void openScanner() {
         if(busy()||inRoom)return;saveName();
         ScanOptions options=new ScanOptions();
+        options.setCaptureActivity(PortraitCaptureActivity.class);
         options.setDesiredBarcodeFormats(ScanOptions.QR_CODE);options.setPrompt("Scan the DropBridge invitation QR");
-        options.setBeepEnabled(false);options.setBarcodeImageEnabled(false);options.setOrientationLocked(false);
+        options.setBeepEnabled(false);options.setBarcodeImageEnabled(false);options.setOrientationLocked(true);
         scan.launch(options);
     }
 
@@ -912,6 +1047,12 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             }
         };
         theme.setAdapter(choices);theme.setSelection(TossTheme.index(palette.id,dark));theme.setBackground(block(card,12,3));theme.setMinimumHeight(dp(52));add(fields,theme);
+        gap(fields,10);Switch lan=clipboardSwitch("Prefer LAN for new rooms",lanFirst);add(fields,lan);
+        add(fields,muted("Online rooms remain available for remote devices. Changing this does not move an active room."));
+        gap(fields,10);add(fields,label("App updates",15,text,true));
+        add(fields,action(availableUpdate==null?"Check for updates":"Update to "+availableUpdate.version,false,()->{
+            if(availableUpdate==null){checkAppUpdates(false);}else offerAppUpdate();
+        }));
         Switch audio=clipboardSwitch("Pop notification sound",enabledSound);add(fields,audio);
         add(fields,muted("Room and transfer notifications keep your active session running in the background. Android notification permission is needed to show progress."));
         add(fields,action("Manage Android notifications",false,()->{
@@ -920,6 +1061,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         }));
         gap(fields,10);add(fields,label("Trusted devices",15,text,true));
         Switch remember=clipboardSwitch("Offer to remember approved devices",rememberJoin);add(fields,remember);
+        Switch transferAuto=clipboardSwitch("Open Transfers for incoming files",autoTransfers);add(fields,transferAuto);
         Switch fileAuto=clipboardSwitch("Auto accept file transfers",autoAcceptFiles);add(fields,fileAuto);
         Switch joinAuto=clipboardSwitch("Auto accept joining requests",autoAcceptJoins);add(fields,joinAuto);
         add(fields,muted("Automatic acceptance applies only to freshly verified remembered devices. Chat attachments need an initial approval; Always accept is scoped to the current conversation and connection."));
@@ -936,9 +1078,10 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         dialog().setTitle("Settings").setView(wrapper)
             .setPositiveButton("Apply",(d,w)->{
                 palette=TossTheme.of(TossTheme.IDS[theme.getSelectedItemPosition()],dark);dark=palette.dark;enabledSound=audio.isChecked();rememberJoin=remember.isChecked();
-                autoAcceptFiles=fileAuto.isChecked();autoAcceptJoins=joinAuto.isChecked();autoSendAttachments=sendAuto.isChecked();
+                lanFirst=lan.isChecked();prefs.edit().putBoolean("lanFirst",lanFirst).apply();
+                autoTransfers=transferAuto.isChecked();autoAcceptFiles=fileAuto.isChecked();autoAcceptJoins=joinAuto.isChecked();autoSendAttachments=sendAuto.isChecked();
                 String title=trimName(name.getText().toString());displayName=title.isEmpty()?defaultDeviceName():title;client.setDeviceName(displayName);
-                prefs.edit().putString("name",displayName).putBoolean("dark",dark).putString("theme",palette.id).putBoolean("sounds",enabledSound).putBoolean("rememberJoin",rememberJoin).putBoolean("autoAcceptFiles",autoAcceptFiles).putBoolean("autoAcceptJoins",autoAcceptJoins).putBoolean("autoSendAttachments",autoSendAttachments).apply();
+                prefs.edit().putString("name",displayName).putBoolean("dark",dark).putString("theme",palette.id).putBoolean("sounds",enabledSound).putBoolean("rememberJoin",rememberJoin).putBoolean("autoAcceptFiles",autoAcceptFiles).putBoolean("autoTransfers",autoTransfers).putBoolean("autoAcceptJoins",autoAcceptJoins).putBoolean("autoSendAttachments",autoSendAttachments).apply();
                 client.setAutoAcceptFiles(autoAcceptFiles);client.setAutoAcceptJoins(autoAcceptJoins);
                 if(inRoom){
                     if(!clipOut.isChecked()){clipboardSend=false;clipboardSendScope.clear();}
@@ -952,10 +1095,73 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             }).setNeutralButton("About / licenses",(d,w)->showAbout()).setNegativeButton("Cancel",null).show();
     }
 
+    private void showSaveLocation(){
+        String tree=prefs.getString("saveTree","");
+        String[] options={"Always ask","Custom folder"+(tree.isEmpty()?"":" · selected")};
+        int selected=prefs.getBoolean("customSave",false)&&!tree.isEmpty()?1:0;
+        dialog().setTitle("Save location").setSingleChoiceItems(options,selected,(d,which)->{
+            d.dismiss();
+            if(which==0){prefs.edit().putBoolean("customSave",false).apply();notifyUser("Always ask enabled.");}
+            else folderPicker.launch(null);
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private Uri createInSaveTree(String name,String mime)throws Exception{
+        String raw=prefs.getString("saveTree","");
+        if(raw.isEmpty())throw new IllegalStateException("Choose a folder first");
+        Uri tree=Uri.parse(raw);
+        Uri parent=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree));
+        Uri result=android.provider.DocumentsContract.createDocument(getContentResolver(),parent,mime,safeFileName(name));
+        if(result==null)throw new IllegalStateException("Folder unavailable");
+        return result;
+    }
+    private void saveReceived(Uri source,String name){
+        if(source==null)return;
+        if(prefs.getBoolean("customSave",false)){
+            try{
+                String mime=getContentResolver().getType(source);
+                Uri destination=createInSaveTree(name,mime==null?"application/octet-stream":mime);
+                exportFile(source,destination);
+            }catch(Exception e){notifyUser("Custom folder unavailable. Choose a new save location.");}
+        }else{pendingSave=source;savePicker.launch(safeFileName(name));}
+    }
+    private void showFeatureGuide(){
+        try(InputStream input=getAssets().open("guide-content.json")){
+            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+            byte[] buffer=new byte[4096];int count;while((count=input.read(buffer))!=-1)bytes.write(buffer,0,count);
+            org.json.JSONObject data=new org.json.JSONObject(bytes.toString("UTF-8"));
+            String[] ids={"hinglish","en","hi","es","fr","ar"};
+            String[] labels=new String[ids.length];for(int i=0;i<ids.length;i++)labels[i]=data.getJSONObject(ids[i]).getString("label");
+            LinearLayout content=column();content.setPadding(dp(18),dp(8),dp(18),dp(12));
+            add(content,muted("Language"));Spinner language=new Spinner(this);language.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));add(content,language);
+            LinearLayout topics=column();add(content,topics);
+            Runnable renderGuide=()->{
+                int index=language.getSelectedItemPosition();if(index<0)return;
+                prefs.edit().putString("guideLanguage",ids[index]).apply();
+                topics.removeAllViews();
+                try{
+                    org.json.JSONObject page=data.getJSONObject(ids[index]);gap(topics,8);add(topics,muted(page.getString("intro")));
+                    org.json.JSONArray entries=page.getJSONArray("topics");
+                    for(int j=0;j<entries.length();j++){
+                        org.json.JSONArray pair=entries.getJSONArray(j);gap(topics,10);
+                        add(topics,label(pair.getString(0),15,text,true));add(topics,label(pair.getString(1),13,text,false));
+                    }
+                    gap(topics,12);add(topics,muted("Credits to KKM with Chiku"));
+                }catch(Exception ignored){}
+            };
+            String selected=prefs.getString("guideLanguage","hinglish");int index=java.util.Arrays.asList(ids).indexOf(selected);language.setSelection(Math.max(0,index));
+            language.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){renderGuide.run();}
+                public void onNothingSelected(android.widget.AdapterView<?> parent){}
+            });renderGuide.run();
+            ScrollView scroll=new ScrollView(this);scroll.addView(content);
+            dialog().setTitle("DropBridge guide").setView(scroll).setPositiveButton("Close",null).show();
+        }catch(Exception e){notifyUser("Guide unavailable.");}
+    }
     private void showAbout() {
         LinearLayout content=column();content.setPadding(dp(18),dp(12),dp(18),dp(12));
         add(content,heading("DropBridge "+BuildConfig.VERSION_NAME));gap(content,6);
         add(content,muted("Open-source native Android file and text sharing. Encrypted private rooms. No account required."));
+        add(content,muted("Credits to KKM with Chiku"));
         gap(content,10);String notices="";
         try(InputStream input=getAssets().open("licenses/THIRD-PARTY-NOTICES.txt");java.io.ByteArrayOutputStream b=new java.io.ByteArrayOutputStream()){
             byte[] buffer=new byte[4096];int n;while((n=input.read(buffer))!=-1)b.write(buffer,0,n);notices=b.toString("UTF-8");
@@ -1448,6 +1654,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             transfers.entrySet().removeIf(e->e.getValue().complete&&!e.getValue().chatFile&&(!e.getValue().file||!e.getValue().incoming));
             fillTransfers();
         }));add(panel,title);gap(panel,10);
+        add(panel,action("Save location",false,this::showSaveLocation));gap(panel,8);
         transferBox=column();add(panel,transferBox);fillTransfers();add(body,panel);
     }
     private void queueTransferRender() {
@@ -1491,7 +1698,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
                 gap(item,6);add(item,action("Copy",false,()->copyText(tr.text,"DropBridge message")));
             }
             if(tr.incoming&&tr.file&&tr.complete&&tr.uri!=null){
-                gap(item,6);add(item,action("Save file…",true,()->{pendingSave=tr.uri;savePicker.launch(safeFileName(tr.name));}));
+                gap(item,6);add(item,action("Save file…",true,()->saveReceived(tr.uri,tr.name)));
                 gap(item,4);add(item,action("Discard local copy",false,()->discardReceived(tr)));
             }
             transferBox.addView(item,itemSize);
@@ -1523,8 +1730,14 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         Button bulk=action(zipExporting?"Preparing ZIP…":"Download all ("+items.size()+") · ZIP",true,()->{
             if(zipExporting||pendingZip!=null)return;
             pendingZip=items;
-            try{zipPicker.launch("DropBridge-received-"+System.currentTimeMillis()+".zip");}
-            catch(RuntimeException e){pendingZip=null;notifyUser("Could not open the save picker.");}
+            try{
+                String name="DropBridge-received-"+System.currentTimeMillis()+".zip";
+                if(prefs.getBoolean("customSave",false)){
+                    Uri destination=createInSaveTree(name,"application/zip");
+                    List<ReceivedZip.Item> selected=pendingZip;pendingZip=null;exportZip(selected,destination);
+                }else zipPicker.launch(name);
+            }
+            catch(Exception e){pendingZip=null;notifyUser("Could not open the save picker. Check the selected folder.");}
         });
         bulk.setEnabled(!zipExporting&&pendingZip==null);add(parent,bulk);gap(parent,10);
     }
@@ -1580,7 +1793,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
             if(item.uri==null)continue;
             LinearLayout row=column();row.setPadding(dp(10),dp(10),dp(10),dp(10));row.setBackground(shape(incoming,12,0));
             add(row,label(item.name,13,text,true));add(row,muted(bytes(item.size)));
-            LinearLayout controls=row();weighted(controls,action("Save file…",true,()->{pendingSave=item.uri;savePicker.launch(safeFileName(item.name));}));space(controls,7);
+            LinearLayout controls=row();weighted(controls,action("Save file…",true,()->saveReceived(item.uri,item.name)));space(controls,7);
             weighted(controls,destructive("Discard",()->discardReceived(item)));add(row,controls);add(storedListBox,row);gap(storedListBox,7);
         }
     }
@@ -1680,7 +1893,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
                 RoomClient.Transfer tr=transfers.get(message.fileKey);if(tr==null)continue;
                 add(bubble,label("📎 "+safe(tr.name),14,bubbleInk,true));add(bubble,label(bytes(tr.bytes)+" / "+bytes(tr.size)+" · "+safe(tr.status),12,bubbleMuted,false));
                 if(tr.canAccept){gap(bubble,5);LinearLayout controls=row();weighted(controls,action("Accept",true,()->client.acceptFile(tr.key,false)));space(controls,5);weighted(controls,destructive("Decline",()->client.declineFile(tr.key)));add(bubble,controls);gap(bubble,4);add(bubble,action("Always accept (this session)",false,()->client.acceptFile(tr.key,true)));}
-                else if(tr.incoming&&tr.complete&&tr.uri!=null){gap(bubble,5);add(bubble,action("Save file…",true,()->{pendingSave=tr.uri;savePicker.launch(safeFileName(tr.name));}));}
+                else if(tr.incoming&&tr.complete&&tr.uri!=null){gap(bubble,5);add(bubble,action("Save file…",true,()->saveReceived(tr.uri,tr.name)));}
                 else if(!tr.complete){gap(bubble,5);add(bubble,destructive("Cancel",()->client.cancelTransfer(tr.key)));}
             }else add(bubble,label(message.message,14,bubbleInk,false));
             LinearLayout.LayoutParams bp=lp((int)(width*.83f),WRAP);bp.gravity=message.own?Gravity.END:Gravity.START;bp.bottomMargin=dp(8);chatBox.addView(bubble,bp);shown++;
@@ -1703,7 +1916,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     }
     private void leaveNow() {
         if(verificationDialog!=null){verificationDialog.dismiss();verificationDialog=null;}
-        session.endRoom();offlineHosting=hotspotJoining=openingRoom=false;hotspotSsid=hotspotPassword=offlineStatus="";
+        autoHostPending=false;session.endRoom();offlineHosting=hotspotJoining=openingRoom=false;hotspotSsid=hotspotPassword=offlineStatus="";
         clearRoomState();cancelRoomNotification();status="Disconnected";detail="";render();
     }
     private void clearRoomState() {
@@ -1750,8 +1963,25 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         else {fillConnection();fillInvite();updateActions();}
         maybeOfferPairedShare();
     }
+    private void connectedPulse(String name) {
+        if(!foreground||isFinishing()||isDestroyed())return;
+        View content=findViewById(android.R.id.content);
+        if(!(content instanceof FrameLayout))return;
+        FrameLayout parent=(FrameLayout)content;
+        TextView chip=label("✓  Connected · "+safe(name),15,palette.ink,true);
+        chip.setGravity(Gravity.CENTER);chip.setPadding(dp(18),dp(11),dp(18),dp(11));
+        chip.setBackground(block(palette.a,28,3));chip.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);lp.topMargin=dp(48);
+        parent.addView(chip,lp);
+        boolean animate=Build.VERSION.SDK_INT<26||android.animation.ValueAnimator.areAnimatorsEnabled();
+        if(animate){chip.setAlpha(0f);chip.setScaleX(.92f);chip.setScaleY(.92f);chip.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();}
+        ui.postDelayed(()->{if(chip.getParent()==parent)parent.removeView(chip);},1100);
+    }
     @Override public void onPeers(List<RoomClient.Peer> list) {
+        Set<String> previouslyReady=new LinkedHashSet<>();
+        for(RoomClient.Peer p:peers)if(p.ready)previouslyReady.add(p.id);
         peers.clear();if(list!=null)peers.addAll(list);
+        if(inRoom)for(RoomClient.Peer p:peers)if(p.ready&&!previouslyReady.contains(p.id)){connectedPulse(p.name);break;}
         Set<String> present=new LinkedHashSet<>();for(RoomClient.Peer p:peers)present.add(p.id);
         selected.retainAll(present);
         if(!recipientTouched&&selected.isEmpty())for(RoomClient.Peer p:peers)if(p.ready){selected.add(p.id);break;}
@@ -1789,6 +2019,9 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         if(before==null&&transfer.chat&&!transfer.file&&transfer.incoming)appendChat(new ChatLine(transfer.peerName,transfer.text,false,transfer.peerId,transfer.chatScope,""));
         if(before==null&&transfer.chatFile)appendChat(new ChatLine(transfer.peerName,"",!transfer.incoming,transfer.peerId,transfer.chatScope,transfer.key));
         else if(transfer.chatFile&&chatOpen)queueChatRender();
+        if(before==null&&inRoom&&autoTransfers&&transfer.incoming&&transfer.file){
+            tab=2;chatOpen=false;hideKeyboard();render();
+        }
         if(transfer.incoming&&transfer.file&&(transfer.canAccept||transfer.complete)&&sounded.add(transfer.key)){
             ping();if(tab!=2&&!transfer.chatFile)notifyUser("Incoming file. Open Inbox.");
         }
@@ -1815,6 +2048,7 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         offlineStatus=safe(message);if(nearbyStatusView!=null)nearbyStatusView.setText(offlineStatus);
     }
     @Override public void onOfflineReady(String origin,String ssid,String password) {
+        if(autoHostPending){autoHostPending=false;status="Disconnected";detail="";}
         hotspotSsid=safe(ssid);hotspotPassword=safe(password);offlineHosting=true;offlineStatus="Local network ready";
         if(!inRoom&&!busy())startRoom(origin);
     }

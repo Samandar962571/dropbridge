@@ -28,7 +28,7 @@ public final class RtcLink implements AutoCloseable {
         void onBinary(byte[] wire);
     }
     private static final int MAX_FRAME = 96 * 1024;
-    private static final long MAX_BUFFER = 1024L * 1024L;
+    private static final long MAX_BUFFER = 4L * 1024L * 1024L;
     private static PeerConnectionFactory factory;
     private static boolean initializationFailed;
     public static synchronized boolean available(Context ctx) {
@@ -53,6 +53,20 @@ public final class RtcLink implements AutoCloseable {
         Thread t = new Thread(r, "DropBridge-RTC"); t.setDaemon(true); return t;
     });
     private final Object channelLock = new Object();
+    // Separate from channelLock: native callbacks must never wait for a send
+    // that may itself be waiting on the WebRTC thread.
+    private final Object bufferSignal = new Object();
+    private long bufferGeneration;
+    private void signalBufferChange() {
+        synchronized(bufferSignal) { bufferGeneration++; bufferSignal.notifyAll(); }
+    }
+    public long bufferVersion() { synchronized(bufferSignal) { return bufferGeneration; } }
+    public void awaitBufferChange(long version) throws InterruptedException {
+        synchronized(bufferSignal) {
+            // Bounded fallback also handles devices that omit buffer callbacks.
+            if(version==bufferGeneration && ready()) bufferSignal.wait(20);
+        }
+    }
     private final Map<Integer,List<IceCandidate>> earlyIce = new HashMap<>();
     private volatile boolean stopped, opened;
     private volatile String routeLabel="Direct (route unverified)";
@@ -153,8 +167,8 @@ public final class RtcLink implements AutoCloseable {
             dc=channel;
         }
         channel.registerObserver(new DataChannel.Observer() {
-            @Override public void onBufferedAmountChange(long previousAmount) {}
-            @Override public void onStateChange() { post(() -> channelState(channel,generation)); }
+            @Override public void onBufferedAmountChange(long previousAmount) { signalBufferChange(); }
+            @Override public void onStateChange() { signalBufferChange(); post(() -> channelState(channel,generation)); }
             @Override public void onMessage(DataChannel.Buffer buffer) {
                 ByteBuffer source=buffer.data.asReadOnlyBuffer();
                 if (source.remaining()==0 || source.remaining()>MAX_FRAME) return;
@@ -321,7 +335,7 @@ public final class RtcLink implements AutoCloseable {
     public boolean sendText(String encrypted) { return encrypted!=null&&send(encrypted.getBytes(StandardCharsets.UTF_8),false); }
     public boolean sendBinary(byte[] wire) { return send(wire,true); }
     private void closeConnection() {
-        routeLabel="Direct (route unverified)";updateReady(false);
+        routeLabel="Direct (route unverified)";updateReady(false);signalBufferChange();
         synchronized(channelLock) {
             DataChannel previous=dc;dc=null;
             if(previous!=null){try{previous.unregisterObserver();previous.close();previous.dispose();}catch(RuntimeException ignored){}}

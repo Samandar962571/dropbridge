@@ -1,4 +1,5 @@
 """Real Chromium regression. Default demands WebRTC direct; relay-only for restricted networks."""
+from ui_helpers import open_join,join_room
 import os, subprocess, sys, time, urllib.request, hashlib, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -39,7 +40,7 @@ def tab(p,view):
  loc=p.locator('#tab-'+view)
  if loc.is_visible():loc.click()
 def join(h,p,label,link):
- p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill(label);p.locator('#join').click()
+ p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill(label);join_room(p)
  tab(h,'devices');h.get_by_text(label+' wants to connect.').wait_for()
  h.locator('#requests .request').filter(has_text=label).get_by_role('button',name='Approve',exact=True).click()
  p.locator('#room').wait_for(state='visible')
@@ -80,7 +81,7 @@ try:
   _,c=create_peer(browser,'Relay PC',relay=True,disk=True)
   h.locator('#short-pair-code').wait_for()
   short=h.locator('#short-pair-code').inner_text();pin=h.locator('#short-pair-pin').inner_text();assert len(short)==4 and len(pin)==4 and pin.isdigit()
-  c.locator('#code').fill(short);c.locator('#pair-pin').fill(pin);c.locator('#join').click()
+  open_join(c);c.locator('#code').fill(short);c.locator('#pair-pin').fill(pin);join_room(c)
   c.locator('#pair-confirm .pair-code').wait_for()
   host_req=h.locator('#requests .request').filter(has_text='Relay PC')
   host_req.locator('.pair-code').wait_for()

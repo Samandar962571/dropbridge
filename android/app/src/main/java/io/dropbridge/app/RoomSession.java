@@ -189,7 +189,8 @@ final class RoomSession implements RoomClient.Listener, OfflineNetwork.Listener 
     @Override public void onOfflineError(String message){
         startingOffline=false;
         offlineOrigin=offlineSsid=offlinePassword="";offlineStatus=message;
-        MainActivity a=ui();if(a!=null)a.onOfflineError(message);
+        MainActivity a=ui();if(a!=null&&a.tryAutoOnlineFallback(message))return;
+        if(a!=null)a.onOfflineError(message);
         if(active())endRoom();
     }
 }

@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
  */
 public final class LocalRoomServer implements AutoCloseable {
     public static final int PORT = 8766;
-    public static final long RELAY_LIMIT = 256L * 1024 * 1024;
+    public static final long RELAY_LIMIT = 1024L * 1024 * 1024;
     private static final int MAX_MESSAGE = 96 * 1024;
     private static final int MAX_BINARY = 24 + 21 + 12 + 16 + 48 * 1024;
     private static final int MIN_BINARY = 24 + 21 + 12 + 16 + 1;
@@ -55,7 +55,7 @@ public final class LocalRoomServer implements AutoCloseable {
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "DropBridge nearby expiry"); t.setDaemon(true); return t;
     });
-    private final BytePacer global = new BytePacer(24L * 1024 * 1024, 6L * 1024 * 1024);
+    private final BytePacer global = new BytePacer(64L * 1024 * 1024, 8L * 1024 * 1024);
     private final Deque<Attempt> shortAttempts = new ArrayDeque<>(), trustedAttempts = new ArrayDeque<>();
     private Room room;
     private DatagramSocket discoveryReceiver,discoveryReply;
@@ -588,9 +588,9 @@ public final class LocalRoomServer implements AutoCloseable {
 
     private final class Connection {
         final Socket socket; final long opened=now();
-        final BytePacer pacer=new BytePacer(8L*1024*1024,2L*1024*1024);
+        final BytePacer pacer=new BytePacer(32L*1024*1024,4L*1024*1024);
         final ArrayBlockingQueue<Frame> outbound=new ArrayBlockingQueue<>(80); // ≤ ~7.5 MiB per approved peer
-        final Deque<Long> recent=new ArrayDeque<>();
+        final Deque<Long> recent=new ArrayDeque<>(), binaryRecent=new ArrayDeque<>();
         volatile long lastInput=opened,lastPing=opened;
         volatile boolean dead,closing,upgraded,suspend=true;
         InputStream in;OutputStream out;Member member; JSONObject trustedHello,trustedChallenge;
@@ -621,8 +621,12 @@ public final class LocalRoomServer implements AutoCloseable {
                 while(!dead&&!closing){
                     Wire w=readWire(in);
                     lastInput=now();
-                    long n=now();while(!recent.isEmpty()&&n-recent.peekFirst()>SECOND)recent.removeFirst();
-                    if(recent.size()>=250){reject("Message rate limit");break;}recent.addLast(n);
+                    // Private LAN binary chunks need more than 250 frames/s at
+                    // high throughput. Keep a separate, bounded control budget.
+                    Deque<Long> history=(w.op==2||w.op==0)?binaryRecent:recent;
+                    int limit=history==binaryRecent?1000:250;
+                    long n=now();while(!history.isEmpty()&&n-history.peekFirst()>SECOND)history.removeFirst();
+                    if(history.size()>=limit){reject("Message rate limit");break;}history.addLast(n);
                     if(w.op>=8){
                         if(!w.fin||w.data.length>125)throw new IOException("Invalid control frame");
                         if(w.op==8){end(null);break;}
@@ -681,7 +685,7 @@ public final class LocalRoomServer implements AutoCloseable {
                 plain(200,obj("stun","","relayFileLimit",RELAY_LIMIT,"lanMode",true).toString(),"application/json");return false;
             }
             if("/health".equals(request[1])){
-                synchronized(state){plain(200,obj("ok",true,"rooms",room==null?0:1,"version","2.2.3").toString(),"application/json");}return false;
+                synchronized(state){plain(200,obj("ok",true,"rooms",room==null?0:1,"version",BuildConfig.VERSION_NAME).toString(),"application/json");}return false;
             }
             if(!"/ws".equals(request[1])){plain(404,"Open the DropBridge native app to join this local room.","text/plain");return false;}
             String key=headers.get("sec-websocket-key");

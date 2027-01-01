@@ -38,12 +38,12 @@ class Tests(unittest.TestCase):
     def test_workspace_preferences_persist_and_validate(self):
         with tempfile.TemporaryDirectory() as path:
             p=Preferences(path)
-            self.assertEqual(p.workspace_preferences(),{"mode":"normal","autoFiles":True,"autoSend":False})
-            p.set_workspace_preferences({"mode":"clipboard","autoFiles":False,"autoSend":True})
+            self.assertEqual(p.workspace_preferences(),{"mode":"normal","autoFiles":True,"autoSend":False,"autoTransfers":True,"lanFirst":True})
+            p.set_workspace_preferences({"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True})
             p.set_theme("dark")
             p.set_pair_preferences({"autoApprove":False})
             p=Preferences(path)
-            self.assertEqual(p.workspace_preferences(),{"mode":"clipboard","autoFiles":False,"autoSend":True})
+            self.assertEqual(p.workspace_preferences(),{"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True})
             self.assertEqual(p.theme,"dark")
             self.assertFalse(p.pair_preferences()["autoApprove"])
             for value in ({"mode":"other"},{"autoFiles":"true"},{"autoSend":1},{"autoSend":"true"},{}):
@@ -136,7 +136,7 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         async def no():return False
         async def failed():raise OSError("offline")
         choices=[("Wi-Fi","192.168.1.4"),("Ethernet","10.1.1.4")]
-        self.assertEqual((await select_recommended("https://example.test",choices,yes))[:2],("online",None))
+        self.assertEqual((await select_recommended("https://example.test",choices,yes))[:2],("host","192.168.1.4"))
         self.assertEqual((await select_recommended("https://example.test",choices,no))[:2],("host","192.168.1.4"))
         self.assertEqual((await select_recommended("https://example.test",choices,failed))[:2],("host","192.168.1.4"))
         self.assertEqual((await select_recommended("https://example.test",[],failed))[:2],("online",None))
@@ -197,7 +197,7 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
                 async with s.get(url) as r:
                     self.assertEqual(r.status,200);body=await r.text()
                     token=re.search('name="dropbridge-native-token" content="([^"]+)"',body).group(1)
-                    self.assertIn("Windows V2.2.3",body)
+                    self.assertIn("Windows V3.0.0",body)
                 async with s.get(url,headers={"Host":"attacker.test"}) as r:self.assertEqual(r.status,403)
                 async with s.post(url+"/native/clipboard",json={"action":"paste"}) as r:self.assertEqual(r.status,403)
                 headers={"X-DropBridge-Native":token}

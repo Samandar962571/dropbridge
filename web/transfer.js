@@ -1,5 +1,6 @@
 import {CHUNK_SIZE} from './crypto.js';
-export const DIRECT_BATCH = 4;
+// Small, bounded batches amortize asynchronous file reads and AES-GCM work.
+export const DIRECT_BATCH = 16;
 // Read and encrypt only a small bounded batch. Promise.all preserves input
 // order even if reads finish in a different order. The caller sends serially.
 export async function prepareDirectBatch(file, seq, capacity, encrypt) {
@@ -18,4 +19,12 @@ export async function prepareDirectBatch(file, seq, capacity, encrypt) {
 export function eligibleAutoTargets(selected, explicit, current, allowSole=false) {
   const sole=allowSole&&selected.length===1&&[...current.values()].filter(p=>p.key).length===1;
   return selected.length && selected.every(p=>p?.key&&current.get(p.id)===p&&(sole||explicit.has(p.id))) ? selected.slice() : [];
+}
+
+// Only a native client connected to the app's own private LAN server may
+// prefer its encrypted local relay. Never route through the public server
+// for this optimization, and retain direct for files over the relay limit.
+export function preferNativeLanRelay(nativeClient, lanMode, size, limit) {
+  return nativeClient === true && lanMode === true && Number.isSafeInteger(size) &&
+    size >= 0 && Number.isSafeInteger(limit) && limit > 0 && size <= limit;
 }

@@ -1221,3 +1221,23 @@ footer,.in-room footer {border:0;color:var(--muted)}
 /* Dedicated system media chooser; ordinary attachment and drag/drop remain unchanged. */
 .composer-toolbar #media-picker{flex:1 1 106px;min-width:0;min-height:57px;overflow-wrap:anywhere;padding:10px}
 body[data-workspace-mode="clipboard"] #media-picker{display:none!important}
+
+/* Non-blocking connection feedback; no animation delay in the handshake. */
+.connected-pulse{position:fixed;z-index:1000;top:16px;left:50%;transform:translateX(-50%);padding:10px 18px;border:2px solid var(--text);border-radius:28px;background:var(--paper);color:var(--text);box-shadow:3px 3px 0 var(--text);font-weight:700;pointer-events:none;animation:connected-in .18s ease-out;max-width:90vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes connected-in{from{opacity:0;transform:translateX(-50%) scale(.92)}to{opacity:1;transform:translateX(-50%) scale(1)}}
+@media(prefers-reduced-motion:reduce){.connected-pulse{animation:none}}
+.room-more{margin-top:12px}.room-more summary{cursor:pointer;font-weight:600}
+
+.join-options>summary{cursor:pointer;font-weight:700;font-size:16px}
+.join-options[open]>summary{margin-bottom:12px}
+.setup-options .join-options{background:var(--paper);color:var(--text)}
+.setup-options .join-options p{color:var(--muted)}
+
+/* V3 compact actions and guide. */
+.lan-tip {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;margin:0 0 12px;border:1px solid var(--line);border-radius:12px;color:var(--ink);font-size:.9rem}
+.lan-tip button {font-weight:700;min-height:32px}
+#guide-topics details {padding:10px 0;border-bottom:1px solid var(--line)}
+#guide-topics summary {cursor:pointer;font-weight:700}
+#guide-topics p {margin:8px 0}
+#guide-language {width:100%;margin:6px 0}
+.transfer-heading {flex-wrap:wrap}

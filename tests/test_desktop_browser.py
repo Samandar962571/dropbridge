@@ -2,6 +2,7 @@
 Tests local trusted pages joining a real protocol-v4 server and sending
 encrypted relay text and files. No public endpoints or physical clipboard.
 """
+from ui_helpers import open_join,join_room
 import asyncio, threading, os, sys, time, subprocess, urllib.request, tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -190,7 +191,7 @@ try:
         m.locator("#leave").click();m.locator("#setup").wait_for();mobile.close()
         h.locator("#peer-list").get_by_text("Android phone",exact=True).wait_for(state="detached")
         print("QR invite opened by mobile browser, visible join banner, host approval and text: PASS")
-        g.locator("#code").fill(invite);g.locator("#join").click()
+        open_join(g);g.locator('#code').fill(invite);join_room(g)
         h.locator("#requests").get_by_role("button",name="Approve",exact=True).click();g.locator("#room").wait_for()
         h.get_by_text("Encrypted relay ready",exact=True).wait_for();g.get_by_text("Encrypted relay ready",exact=True).wait_for()
         assert not h.locator("#native-send").is_checked() and not g.locator("#native-receive").is_checked()

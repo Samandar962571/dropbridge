@@ -1,6 +1,7 @@
 """Test the actual mobile media-picker and mixed attachment entry points via Chromium.
 File chooser payload is injected (the OS gallery UI itself needs a physical phone).
 """
+from ui_helpers import open_join,join_room
 import base64, os, subprocess, sys, time, urllib.request, zipfile, asyncio, threading, tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -80,7 +81,7 @@ try:
             link=clipboard.value
         else:link=h.evaluate('navigator.clipboard.readText()')
         b.goto(link);b.wait_for_function("document.getElementById('code').value.length===22")
-        b.locator('#device').fill('Phone');b.locator('#join').click()
+        b.locator('#device').fill('Phone');join_room(b)
         h.get_by_role('button',name='Approve',exact=True).click()
         b.locator('#room').wait_for()
         tab(b,'devices');b.get_by_text('Encrypted relay ready').wait_for(timeout=15000)

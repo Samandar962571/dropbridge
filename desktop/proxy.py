@@ -1,10 +1,10 @@
 """Loopback-only trusted UI proxy. The server relays already-encrypted WebSocket messages."""
-import asyncio, hmac, html, re, secrets, socket
+import asyncio, hmac, html, re, secrets, socket, os, threading
 from pathlib import Path
 from urllib.parse import urlsplit
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
 from desktop.clipboard import Clipboard, MAX_TEXT, fingerprint
-from desktop.lan import private_ipv4
+from desktop.lan import private_ipv4, lan_url
 PROJECT_URL="https://dropbridge-6oq8.onrender.com"
 MAX_FRAME=96*1024
 ROOT=Path(__file__).resolve().parents[1]/"web"
@@ -20,8 +20,14 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
     if preferences is None and identity is not None:
         from desktop.preferences import Preferences
         preferences=Preferences(identity.directory)
+    from desktop.save_locations import SaveLocations, MAX_CHUNK
+    saves=SaveLocations(identity.directory) if identity is not None else None
+    if mode_control is not None:mode_control.saves=saves
     token=secrets.token_urlsafe(32)
     active_sockets=0;switching=False;nearby_scanning=False
+    update_state={"state":"idle","bytes":0,"total":0}
+    update_lock=threading.Lock()
+    update_task=None
     @web.middleware
     async def security(request,handler):
         # A malicious website cannot send an authenticated cross-origin
@@ -34,13 +40,14 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
                 "X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"})
         return response
-    app=web.Application(middlewares=[security],client_max_size=128*1024)
+    app=web.Application(middlewares=[security],client_max_size=MAX_CHUNK+1)
     app[HOST]=""
     async def context(a):
         a[CLIENT]=ClientSession(timeout=ClientTimeout(total=90),trust_env=False)
         yield
         await a[CLIENT].close()
         clipboard.pause()
+        if saves:saves.close()
     app.cleanup_ctx.append(context)
     async def index(request):
         body=(root/"index.html").read_text(encoding="utf-8")
@@ -51,11 +58,14 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             workspace=preferences.workspace_preferences()
             auto_files="true" if workspace["autoFiles"] else "false"
             auto_send="true" if workspace["autoSend"] else "false"
+            auto_transfers="true" if workspace["autoTransfers"] else "false"
+            metas+=f'<meta name="dropbridge-native-lan-first" content="{str(workspace["lanFirst"]).lower()}">'
+            metas+=f'<meta name="dropbridge-native-auto-transfers" content="{auto_transfers}">' 
             metas+=f'<meta name="dropbridge-native-workspace-mode" content="{workspace["mode"]}"><meta name="dropbridge-native-auto-files" content="{auto_files}"><meta name="dropbridge-native-auto-send" content="{auto_send}">'
             for field,label in (("remember","remember"),("shareIdentity","share-identity"),("autoApprove","auto-approve")):
                 val="true" if preferences.pair_preferences()[field] else "false"
                 metas+=f'<meta name="dropbridge-native-{label}" content="{val}">'
-        body=body.replace("<head>","<head>"+metas,1).replace("· V2.2.3","· Windows V2.2.3")
+        body=body.replace("<head>","<head>"+metas,1).replace("· V3.0.0","· Windows V3.0.0")
         return web.Response(text=body,content_type="text/html")
     async def config(request):
         try:
@@ -65,7 +75,7 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             return web.json_response(data)
         except Exception:raise web.HTTPServiceUnavailable(text="DropBridge is waking or offline. Retry.")
     async def native(request):
-        nonlocal upstream,switching,nearby_scanning
+        nonlocal upstream,switching,nearby_scanning,update_task
         if not hmac.compare_digest(request.headers.get("X-DropBridge-Native",""),token):raise web.HTTPForbidden()
         try:
             data=await request.json()
@@ -82,6 +92,17 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             if action=="pair-preferences-set":
                 if preferences is None:raise ValueError("Pair preferences unavailable")
                 return web.json_response(preferences.set_pair_preferences(data))
+            if action.startswith("save-location-"):
+                if saves is None:raise ValueError("Save settings unavailable")
+                if action=="save-location-info":return web.json_response(saves.info())
+                if action=="save-location-ask":return web.json_response(saves.ask())
+                if action=="save-location-folder":return web.json_response(await asyncio.to_thread(saves.choose_folder))
+                if action=="save-location-begin":
+                    save_id=await asyncio.to_thread(saves.begin,data.get("name"),data.get("size"))
+                    return web.json_response({"token":save_id})
+                if action in ("save-location-end","save-location-abort"):
+                    saves.end(data.get("token"),action=="save-location-end")
+                    return web.json_response({"ok":True})
             if action=="workspace-preferences":
                 if preferences is None:raise ValueError("Workspace preferences unavailable")
                 return web.json_response(preferences.workspace_preferences())
@@ -99,6 +120,72 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             if action=="nearby-visible":
                 if mode_control is None or not isinstance(data.get("visible"),bool):raise ValueError("Nearby visibility unavailable")
                 return web.json_response({"visible":mode_control.nearby_visible(data["visible"],data.get("room"))})
+            if action=="update-status":
+                with update_lock:return web.json_response(dict(update_state))
+            if action in ("update-check","update-stage","update-install"):
+                from desktop import updates
+                if identity is None:raise ValueError("Update storage unavailable")
+                current=updates.current_version()
+                folder=identity.directory/"updates"
+                if action=="update-check":
+                    result=await asyncio.to_thread(updates.check_release,current)
+                    return web.json_response({"update":result,"current":current})
+                if active_sockets or switching:
+                    return web.json_response({"error":"Leave the room before updating."},status=409)
+                if action=="update-stage":
+                    tag=data.get("tag")
+                    if updates.version_tuple(tag)<=updates.version_tuple(current):
+                        raise ValueError("Update is not newer")
+                    # Only the current official stable release is eligible.
+                    result=await asyncio.to_thread(updates.check_release,current)
+                    if not result or result["tag"]!=tag or not result["canInstall"]:
+                        raise ValueError("Signed update is unavailable")
+                    with update_lock:
+                        if update_state["state"]=="downloading":
+                            return web.json_response({"error":"Update already downloading."},status=409)
+                        update_state.update(state="downloading",bytes=0,total=0,version=result["version"],error="")
+                    def progress(n,total):
+                        with update_lock:update_state.update(bytes=n,total=total)
+                    async def download():
+                        try:
+                            await asyncio.to_thread(updates.stage_release,tag,folder,progress)
+                            with update_lock:update_state.update(state="ready")
+                        except Exception:
+                            with update_lock:update_state.update(state="error",error="Download or signature verification failed.")
+                    update_task=asyncio.create_task(download())
+                    return web.json_response({"version":result["version"]})
+                import sys, subprocess
+                if mode_control is None or os.name!="nt" or not getattr(sys,"frozen",False):
+                    raise ValueError("Packaged Windows installer required")
+                # Reverify here and again in the helper after this process exits.
+                switching=True
+                try:
+                    await asyncio.to_thread(updates.verified_installer,folder,current)
+                    subprocess.Popen([sys.executable,"--apply-update",str(os.getpid())],close_fds=True,
+                                     env={**os.environ,"PYINSTALLER_RESET_ENVIRONMENT":"1"})
+                    mode_control.request_update_exit()
+                    return web.json_response({"started":True})
+                finally:switching=False
+            if action=="online-room":
+                if mode_control is None:raise ValueError("Mode controls unavailable")
+                if switching or active_sockets:return web.json_response({"error":"Leave the current room and try again."},status=409)
+                switching=True
+                try:
+                    result=await mode_control.prepare_online_room()
+                    upstream=lan_url(result["address"]) if result["mode"] in ("host","join") else PROJECT_URL
+                    clipboard.pause()
+                    return web.json_response(result)
+                finally:switching=False
+            if action=="auto-room":
+                if mode_control is None:raise ValueError("Mode controls unavailable")
+                if switching or active_sockets:return web.json_response({"error":"Leave the current room and try again."},status=409)
+                switching=True
+                try:
+                    result=await mode_control.prepare_auto_room()
+                    upstream=lan_url(result["address"]) if result["mode"] in ("host","join") else PROJECT_URL
+                    clipboard.pause()
+                    return web.json_response(result)
+                finally:switching=False
             if action=="mode-info":
                 if mode_control is None:raise ValueError("Mode controls unavailable")
                 return web.json_response(mode_control.info())
@@ -206,6 +293,14 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             if local.prepared:await local.close()
             active_sockets-=1
         return local
+    async def save_chunk(request):
+        if saves is None or not hmac.compare_digest(request.headers.get("X-DropBridge-Native",""),token):
+            raise web.HTTPForbidden()
+        if request.content_length is None or request.content_length>MAX_CHUNK:raise web.HTTPRequestEntityTooLarge(max_size=MAX_CHUNK,actual_size=request.content_length or 0)
+        try:saves.write(request.match_info["id"],await request.read())
+        except (ValueError,OSError):raise web.HTTPBadRequest(text="Save failed")
+        return web.json_response({"ok":True})
+    app.router.add_post("/native/save-chunk/{id}",save_chunk)
     async def guide(request):return web.FileResponse(root/"guide.html")
     app.router.add_get("/",index);app.router.add_get("/guide",guide)
     app.router.add_get("/config",config);app.router.add_post("/native/clipboard",native);app.router.add_get("/ws",ws)

@@ -98,7 +98,7 @@ public class LocalRoomServerTest {
         try(LocalRoomServer s=server()){
             try(Response res=HTTP.newCall(new Request.Builder().url(s.baseUrl()+"/config").build()).execute()){
                 assertEquals(200,res.code());assertNotNull(res.body());
-                JSONObject config=new JSONObject(res.body().string());assertTrue(config.getBoolean("lanMode"));assertEquals(268435456L,config.getLong("relayFileLimit"));
+                JSONObject config=new JSONObject(res.body().string());assertTrue(config.getBoolean("lanMode"));assertEquals(1073741824L,config.getLong("relayFileLimit"));
                 assertEquals("",config.getString("stun"));
             }
             try(Response missing=HTTP.newCall(new Request.Builder().url(s.baseUrl()+"/files").build()).execute()){assertEquals(404,missing.code());}

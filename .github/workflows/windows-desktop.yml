@@ -1,5 +1,11 @@
 name: DropBridge Windows desktop
-on: [push, pull_request, workflow_dispatch, workflow_call]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -16,7 +22,7 @@ jobs:
       - name: Generate EXE version metadata
         run: python installers/windows/version-info.py
       - name: Build portable desktop app
-        run: pyinstaller --noconfirm --clean --onedir --windowed --name DropBridge --icon web/dropbridge.ico --version-file build/installer/version-info.txt --add-data "web;web" --collect-all webview --hidden-import pystray._win32 --hidden-import win32crypt --hidden-import win32pipe --hidden-import win32file --hidden-import win32security --hidden-import win32api --hidden-import pywintypes desktop_launcher.py
+        run: pyinstaller --noconfirm --clean --onedir --windowed --name DropBridge --icon web/dropbridge.ico --version-file build/installer/version-info.txt --add-data "web;web" --add-data "package.json;." --collect-all webview --hidden-import pystray._win32 --hidden-import win32crypt --hidden-import win32pipe --hidden-import win32file --hidden-import win32security --hidden-import win32api --hidden-import pywintypes desktop_launcher.py
       - name: Frozen package smoke test
         shell: pwsh
         run: |

@@ -88,6 +88,18 @@ jobs:
         with:
           name: DropBridge-Android-APK
           path: release
+      - name: Sign Windows update manifest when configured
+        env:
+          DROPBRIDGE_UPDATE_KEY_B64: ${{ secrets.DROPBRIDGE_UPDATE_KEY_B64 }}
+        run: |
+          if [[ "$VERSION" == *-* ]]; then
+            echo "Prereleases are not offered by the updater."
+          elif grep -Eq '^UPDATE_PUBLIC_KEY = ""' desktop/update_key.py; then
+            echo "Update signing not configured; in-app installation remains disabled."
+          else
+            python -m pip install cryptography
+            python tools/sign-update-manifest.py release
+          fi
       - name: Verify and publish tested artifacts
         shell: bash
         run: |
@@ -127,6 +139,10 @@ jobs:
             target=(--target "$release_sha")
           fi
           maturity=(--latest)
+          if [[ "$VERSION" != *-* && "$ANDROID_APK" != DropBridge-Android.apk ]]; then
+            echo 'Stable releases require the project-signed Android APK. Configure all Android signing secrets first.'
+            exit 1
+          fi
           if [[ "$VERSION" == *-* || "$ANDROID_APK" == DropBridge-Android-preview.apk ]]; then
             maturity=(--prerelease --latest=false)
           fi
@@ -137,14 +153,15 @@ jobs:
 
           No paid hosting or dependency installation is required to use local Windows-to-Windows sharing. Install is per-user; update/uninstall preserves trusted-device identity and settings. To upgrade, quit the running DropBridge tray app and run the new setup. This open-source setup is not Authenticode-signed; verify its checksum and only download from this project's official GitHub Releases.
 
-          ### What's new in DropBridge V2.2.3
-          - Native Android QR scanner, Android Share menu integration, file and text transfers, and explicit in-focus clipboard sharing/copying. Android restricts background clipboard access; no always-on silent monitoring.
-          - Remembered-device identity checks with a reusable, rotatable trusted PIN, separate from one-time invitations. Previously unknown devices still require approval and identity confirmation.
-          - Nearby offline Android hotspot hosting with a Wi-Fi permissions fallback and private-LAN pairing for Windows/Android devices, plus persistent device names and a saved-file inbox.
-          - Six Toss-style appearance themes, centered Android Scan QR shortcut, bulk ZIP export of completed received files, and improved Windows Explorer Share.
-          - Optional pop notification sound and local-first encrypted WebRTC data channels with a bounded encrypted relay fallback when a direct route is unavailable.
-
-          Physical hotspot connectivity depends on Android version, Wi-Fi permissions, hardware, client isolation and the actual network. Native Android-to-Windows LAN and hotspot testing on real devices is still recommended; browser-only offline LAN pairing is limited by browser secure-context requirements.
+          ### What's new in DropBridge V3
+          - LAN-first room creation with online fallback; explicit online rooms remain available for remote or browser guests.
+          - Compact save-location options, Windows setup folder choice, and Android's system folder picker.
+          - Centered circular Android QR shortcut and a portrait scanner.
+          - Feature guide in Hinglish, English, Hindi, Spanish, French and Arabic.
+          - Bounded transfer batching and encrypted prefetch. Actual speed depends on hardware and network.
+          - Credits to KKM with Chiku.
+          
+          Browser-only sessions require a reachable online service. Android controls installation and folder permissions. Test LAN/hotspot, browser pairing, file saving and updates on real devices.
           NOTES
           if [[ "$ANDROID_APK" == DropBridge-Android-preview.apk ]]; then
             cat >> release-notes.md <<'NOTES'
@@ -155,6 +172,10 @@ jobs:
           **Android (Android 8 or newer):** download DropBridge-Android.apk and install it from this official release. It is signed with the project's private Android release certificate. Android can update an existing installation signed by that same certificate when the version increases. An earlier debug build is not upgrade-compatible; uninstall it if necessary, which removes that test installation's app data.
           NOTES
           fi
+          update_assets=()
+          if [[ -s release/update-manifest.json && -s release/update-manifest.sig ]]; then
+            update_assets=(release/update-manifest.json release/update-manifest.sig)
+          fi
           gh release create "$TAG" "${target[@]}" "${maturity[@]}" \
             --title "DropBridge $VERSION (Windows + Android)" --notes-file release-notes.md \
-            release/DropBridge-Setup-x64.exe release/DropBridge-Portable-x64.zip "release/$ANDROID_APK" release/SHA256SUMS.txt
+            release/DropBridge-Setup-x64.exe release/DropBridge-Portable-x64.zip "release/$ANDROID_APK" release/SHA256SUMS.txt "${update_assets[@]}"

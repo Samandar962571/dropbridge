@@ -53,6 +53,7 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
         body=(root/"index.html").read_text(encoding="utf-8")
         metas=f'<meta name="dropbridge-native-token" content="{html.escape(token)}"><meta name="dropbridge-native-base" content="{html.escape(upstream)}">'
         if mode_control:metas+=f'<meta name="dropbridge-native-mode" content="{html.escape(mode_control.mode)}">'
+        if saves and saves.dialog:metas+='<meta name="dropbridge-native-save" content="true">'
         if preferences:
             metas+=f'<meta name="dropbridge-native-theme" content="{preferences.theme}"><meta name="dropbridge-native-name" content="{html.escape(preferences.name)}">'
             workspace=preferences.workspace_preferences()

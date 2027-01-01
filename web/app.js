@@ -165,7 +165,7 @@ async function joinNearby(d){
  }catch(e){sessionStorage.removeItem(NEARBY_PENDING);notice(e.message)}finally{nearbyBusy=false}
 }
 async function createPreferredRoom(online=false,directShareIds=null){
- if(!isNative){await setup(true,null,directShareIds);return}
+ if(!isNative||!nativeMode){await setup(true,null,directShareIds);return}
  const create=$('create');if(create.disabled)return;
  create.disabled=true;
  try{
@@ -233,7 +233,7 @@ function loadUiPrefs(){
  try{const l=JSON.parse(localStorage.getItem(UI_PREFS_KEY)||'{}');return {mode:['normal','chat','clipboard'].includes(l.mode)?l.mode:'normal',autoFiles:l.autoFiles!==false,autoSend:l.autoSend===true,autoTransfers:l.autoTransfers!==false,lanFirst:l.lanFirst!==false}}catch{return {mode:'normal',autoFiles:true,autoSend:false,autoTransfers:true,lanFirst:true}}
 }
 const uiPrefs=loadUiPrefs();
-const v3=initV3({isNative,nativeCall,notice,getLan:()=>uiPrefs.lanFirst,
+const v3=initV3({isNative:isNative&&!!document.querySelector('meta[name="dropbridge-native-save"]'),nativeCall,notice,getLan:()=>uiPrefs.lanFirst,
  setLan:async value=>{
   if(isNative){await pairPrefsPending.catch(()=>{});await nativeCall('workspace-preferences-set',{lanFirst:value})}
   uiPrefs.lanFirst=value;saveUiPrefs();
@@ -347,7 +347,8 @@ function syncChatAttachment(row,x){
  if(prev&&actions.length===prev.length&&actions.every((a,i)=>a===prev[i]))return;
  row.attachmentOriginalActions=actions;
  row.attachmentActions.replaceChildren(...actions.filter(a=>['BUTTON','A'].includes(a.tagName)).map(a=>{
-   if(a.tagName==='A'){const link=el('a',a.textContent);link.href=a.href;if(a.download)link.download=a.download;return link}
+   if(a.tagName==='A'){const link=el('a',a.textContent);link.href=a.href;if(a.download)link.download=a.download;
+    link.addEventListener('click',event=>{event.preventDefault();a.click()});return link}
    const proxy=button(a.textContent,()=>a.click(),a.className||'secondary');proxy.disabled=a.disabled;return proxy
  }))
 }
@@ -1436,7 +1437,11 @@ async function handlePacket(p,m,route){
   x.set('Accept this file?');
   if(chatFile){addChatAttachment(x,p,m.chatScope==='all'?'all':p.id,safeName,false);notice(p.name+' sent a chat attachment. Approve in Chat or Transfers.')}
   else notice(p.name+' wants to send a file. Open Inbox.');
-  if(uiPrefs.autoTransfers){if(chatVisible())closeChat(false);window.DropBridgeLayout?.show('transfers')}
+  // A chat attachment can be approved in the conversation itself. Keep the
+  // active chat open until its action buttons have been rendered; otherwise
+  // closing it here prevents the attachment observer from updating the bubble.
+  const activeChat=chatFile&&chatVisible();
+  if(uiPrefs.autoTransfers&&!activeChat){if(chatVisible())closeChat(false);window.DropBridgeLayout?.show('transfers')}
   const memoryAvailable=receivedBytes+x.size<=MAX_MEMORY;
   if(memoryAvailable){
    x.actions.append(button('Accept once',()=>acceptFile(p,x,false,false),'primary'));

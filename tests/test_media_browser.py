@@ -1,7 +1,7 @@
 """Test the actual mobile media-picker and mixed attachment entry points via Chromium.
 File chooser payload is injected (the OS gallery UI itself needs a physical phone).
 """
-from ui_helpers import open_join,join_room
+from ui_helpers import open_join,join_room,mock_save_dialog
 import base64, os, subprocess, sys, time, urllib.request, zipfile, asyncio, threading, tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -69,6 +69,7 @@ try:
         host=browser.new_context(viewport={'width':1280,'height':850},permissions=['clipboard-read','clipboard-write'],accept_downloads=True)
         phone=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,accept_downloads=True)
         for context in (host,phone):
+            mock_save_dialog(context)
             context.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
         h,b=host.new_page(),phone.new_page()
         for page in (h,b): page.on('pageerror',lambda e:errors.append(str(e)))

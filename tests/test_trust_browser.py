@@ -1,5 +1,5 @@
 """Browser/native-host remembered-device integration, isolated loopback."""
-from ui_helpers import open_join,join_room
+from ui_helpers import open_join,join_room,mock_save_dialog
 import asyncio, os, sys, subprocess, time, threading, tempfile, urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -33,7 +33,7 @@ try:
  with sync_playwright() as pw:
     b=pw.chromium.launch(executable_path=os.environ.get("DROPBRIDGE_CHROMIUM") or None,headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
     def context():
-        c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True);c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})");return c
+        c=b.new_context(viewport={"width":1280,"height":850},accept_downloads=True);mock_save_dialog(c);c.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})");return c
     h=context().new_page();h.goto(store["url"]);h.locator("#device").fill("Native host")
     h.locator("#create").click();h.locator("#copy-invite").click()
     for _ in range(40):

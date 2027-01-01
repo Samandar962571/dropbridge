@@ -16,6 +16,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from ui_helpers import mock_save_dialog
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from desktop.clipboard import Clipboard
@@ -80,6 +81,7 @@ def run():
             browser = pw.chromium.launch(executable_path=os.environ.get('DROPBRIDGE_CHROMIUM') or None,
                                          headless=True, args=['--no-sandbox', '--disable-dev-shm-usage'])
             ctx = browser.new_context(viewport={'width': 1280, 'height': 850}, accept_downloads=True)
+            mock_save_dialog(ctx)
             ctx.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
             h = ctx.new_page()
             h.goto(proxy['url'])
@@ -98,6 +100,7 @@ def run():
                 phone = browser.new_context(viewport={'width':390,'height':844},is_mobile=True,
                                             has_touch=True,accept_downloads=True,
                                             user_agent='Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36')
+                mock_save_dialog(phone)
                 phone.add_init_script("Object.defineProperty(window,'RTCPeerConnection',{value:undefined})")
                 if legacy:
                     def no_capability(route):

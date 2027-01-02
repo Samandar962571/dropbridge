@@ -152,6 +152,12 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
     private Uri pendingSave;
     private List<ReceivedZip.Item> pendingZip;
     private boolean zipExporting;
+    // SAF providers can be slow or fail on close. Bound work and protect the
+    // original local copy while an export is pending, even across Activity recreation.
+    private static final Set<Uri> exportingFiles=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.ThreadPoolExecutor fileExports=
+        new java.util.concurrent.ThreadPoolExecutor(1,1,30,java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(4));
     private ActivityResultLauncher<String> zipPicker;
     private boolean transferRenderPending;
 
@@ -1857,13 +1863,29 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         },"DropBridge ZIP export").start();
     }
     private void exportFile(Uri source,Uri destination) {
-        new Thread(()->{
-            try(InputStream input=openReceived(source);OutputStream output=getContentResolver().openOutputStream(destination,"w")){
-                if(input==null||output==null)throw new IllegalStateException("File could not be opened");
-                byte[] buffer=new byte[65536];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);
-                ui.post(()->notifyUser("File saved"));
-            }catch(Exception e){ui.post(()->notifyUser("Could not save the file. Try a different location."));}
-        },"DropBridge file export").start();
+        if(!exportingFiles.add(source)){notifyUser("This file is already being exported.");return;}
+        try {
+            fileExports.execute(()->{
+                String message;
+                try {
+                    // Report success only after both streams close successfully.
+                    try(InputStream input=openReceived(source);OutputStream output=getContentResolver().openOutputStream(destination,"w")){
+                        if(input==null||output==null)throw new IllegalStateException("File could not be opened");
+                        byte[] buffer=new byte[65536];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);
+                        output.flush();
+                    }
+                    message="File saved";
+                }catch(Exception e){
+                    // A document provider may leave a partial destination. Do not
+                    // delete it: it may have existed before the user selected it.
+                    message="Could not save the file. The destination may be partial; the original is safe.";
+                }finally{exportingFiles.remove(source);}
+                final String result=message;
+                ui.post(()->{if(!isFinishing()&&!isDestroyed())notifyUser(result);});
+            });
+        }catch(java.util.concurrent.RejectedExecutionException e){
+            exportingFiles.remove(source);notifyUser("Too many exports. Try again after the current export.");
+        }
     }
     private InputStream openReceived(Uri source)throws Exception {
         if("file".equals(source.getScheme())){
@@ -1896,9 +1918,11 @@ public class MainActivity extends AppCompatActivity implements RoomClient.Listen
         }
     }
     private void discardReceived(RoomClient.Transfer tr) {
+        if(tr.uri!=null&&exportingFiles.contains(tr.uri)){notifyUser("Wait for this file to finish saving.");return;}
         dialog().setTitle("Discard local copy?")
             .setMessage("This removes the copy inside DropBridge. Files you saved elsewhere are unaffected.")
             .setPositiveButton("Discard",(d,w)->{
+                if(tr.uri!=null&&exportingFiles.contains(tr.uri)){notifyUser("Wait for this file to finish saving.");return;}
                 if(tr.uri!=null){pendingDiscards.add(tr.uri);client.discardFile(tr.uri);}
             }).setNegativeButton("Cancel",null).show();
     }

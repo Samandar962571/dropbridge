@@ -85,10 +85,10 @@ try:
             h.wait_for_timeout(100)
         for _ in range(30):
             saved=Preferences(proxy.prefs[0].file.parent)
-            if saved.theme=="dark" and saved.workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True}:break
+            if saved.theme=="dark" and saved.workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True,"connectionChoice":"auto"}:break
             h.wait_for_timeout(100)
         assert Preferences(proxy.prefs[0].file.parent).theme=="dark"
-        assert Preferences(proxy.prefs[0].file.parent).workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True}
+        assert Preferences(proxy.prefs[0].file.parent).workspace=={"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True,"connectionChoice":"auto"}
         h.reload();h.locator("#native-identity > summary").click();h.locator("#native-mode-controls").wait_for();h.locator("#native-mode-controls summary").click()
         assert h.locator("html").get_attribute("data-theme")=="dark"
         assert h.locator("#native-theme-select").input_value()=="dark"

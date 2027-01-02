@@ -7,14 +7,14 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import WSServerHandshakeError, WSMsgType
-from server import make_app, ROOMS, BINARY_MAX, BytePacer, SHORT_CODES, SHORT_ATTEMPTS, TRUSTED_ROUTES, TRUSTED_ATTEMPTS, MIB, short_attempt, trusted_attempt
+from server import make_app, SERVER_STATE, ROOMS, BINARY_MAX, BytePacer, SHORT_CODES, SHORT_ATTEMPTS, TRUSTED_ROUTES, TRUSTED_ATTEMPTS, MIB, short_attempt, trusted_attempt
 from unittest.mock import patch
 import time
 
 class RoomTests(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
-  SHORT_ATTEMPTS.clear();TRUSTED_ATTEMPTS.clear()
-  self.client=TestClient(TestServer(make_app()));await self.client.start_server()
+  app=make_app();self.state=app[SERVER_STATE]
+  self.client=TestClient(TestServer(app));await self.client.start_server()
   self.origin=str(self.client.make_url('/')).rstrip('/')
   self.sockets=[]
  async def asyncTearDown(self):
@@ -109,7 +109,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   bad=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(bad)
   await bad.send_json({'t':'join-short','code':code,'pin':pin,'pub':'bad','name':'bad','v':4})
   self.assertIn('invalid', (await self.message(bad,'error'))['message'])
-  self.assertIn((code,pin),SHORT_CODES)
+  self.assertIn((code,pin),self.state.short_codes)
   pub='B'+'a'*86
   for bad_pin in [None, '123', 1234, '0001' if pin!='0001' else '0002']:
    bad=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(bad)
@@ -117,13 +117,13 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
    if bad_pin is not None: request['pin']=bad_pin
    await bad.send_json(request)
    self.assertIn('invalid',(await self.message(bad,'error'))['message'])
-   self.assertIn((code,pin),SHORT_CODES)
+   self.assertIn((code,pin),self.state.short_codes)
   guest=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(guest)
   await guest.send_json({'t':'join-short','code':code.lower(),'pin':pin,'pub':pub,'name':'Guest','v':4})
   pending=await self.message(guest,'pending');gid=pending['id']
   self.assertEqual(pending,{'t':'pending','id':gid,'room':room,'hostId':hid,'short':True})
   self.assertEqual(await self.message(h,'request'),{'t':'request','id':gid,'name':'Guest','short':True,'pub':pub})
-  self.assertNotIn((code,pin),SHORT_CODES)
+  self.assertNotIn((code,pin),self.state.short_codes)
   reused=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(reused)
   await reused.send_json({'t':'join-short','code':code,'pin':pin,'pub':pub,'name':'Replay','v':4})
   self.assertIn('expired',(await self.message(reused,'error'))['message'])
@@ -144,7 +144,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await self.message(guest,'roster');await self.message(h,'roster')
   await h.send_json({'t':'short-create'});latest=await self.message(h,'short-code')
   # Expired codes cannot create pending members.
-  SHORT_CODES[(latest['code'],latest['pin'])]=(room,time.monotonic()-1)
+  self.state.short_codes[(latest['code'],latest['pin'])]=(room,time.monotonic()-1)
   stale=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(stale)
   await stale.send_json({'t':'join-short','code':latest['code'],'pin':latest['pin'],'pub':pub,'name':'Expired','v':4})
   self.assertIn('expired',(await self.message(stale,'error'))['message'])
@@ -162,15 +162,15 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
     invite=await self.message(h,'short-code')
     self.assertEqual(invite['code'],'AAAA')
     self.assertIn(invite['pin'],['0007','0042'])
-  self.assertEqual(SHORT_CODES[('AAAA','0007')][0],rooms[0])
-  self.assertEqual(SHORT_CODES[('AAAA','0042')][0],rooms[1])
+  self.assertEqual(self.state.short_codes[('AAAA','0007')][0],rooms[0])
+  self.assertEqual(self.state.short_codes[('AAAA','0042')][0],rooms[1])
   guest=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(guest)
   await guest.send_json({'t':'join-short','code':'AAAA','pin':'0042','pub':'B'+'a'*86,'name':'Guest','v':4})
   pending=await self.message(guest,'pending')
   self.assertEqual(pending['room'],rooms[1]);self.assertEqual(pending['hostId'],hosts[1][1])
   await self.message(hosts[1][0],'request')
-  self.assertIn(('AAAA','0007'),SHORT_CODES)
-  self.assertNotIn(('AAAA','0042'),SHORT_CODES)
+  self.assertIn(('AAAA','0007'),self.state.short_codes)
+  self.assertNotIn(('AAAA','0042'),self.state.short_codes)
   with self.assertRaises(asyncio.TimeoutError): await hosts[0][0].receive(timeout=.1)
 
  async def test_quick_code_rate_limit(self):
@@ -236,13 +236,13 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
    if mode=='kick':
     await h.send_json({'t':'kick','to':gid});self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
    elif mode=='expire':
-    ROOMS[room]['away'][gid]['expires']=time.monotonic()-1
+    self.state.rooms[room]['away'][gid]['expires']=time.monotonic()-1
    elif mode=='cancel':
     await self.resume_socket(room,gid,token,'resume-cancel');self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
    else:
     await h.send_json({'t':'leave'})
     for _ in range(100):
-     if room not in ROOMS:break
+     if room not in self.state.rooms:break
      await asyncio.sleep(.01)
    resumed=await self.resume_socket(room,gid,token);await self.message(resumed,'resume-rejected')
    if mode=='expire': self.assertEqual((await self.message(h,'roster')).get('away',[]),[])
@@ -255,12 +255,12 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   self.assertNotIn('resumeToken',p)
   forged=await self.resume_socket(room,p['id'],'X'*43);await self.message(forged,'resume-rejected')
   await pending.close();await self.message(h,'roster')
-  self.assertFalse(ROOMS[room]['away'])
+  self.assertFalse(self.state.rooms[room]['away'])
   legacy=await self.socket('join',room,'Old client');gid=(await self.message(legacy,'pending'))['id'];await self.message(h,'request')
   await h.send_json({'t':'approve','to':gid});self.assertNotIn('resumeToken',await self.message(legacy,'welcome'))
   await self.message(h,'roster');await self.message(legacy,'roster')
   await legacy.close();await self.message(h,'roster')
-  self.assertFalse(ROOMS[room]['away'])
+  self.assertFalse(self.state.rooms[room]['away'])
 
  async def test_trusted_pin_requires_handle_stable_signature_pin_and_fresh_challenge(self):
   def b64(raw):return base64.urlsafe_b64encode(raw).decode().rstrip("=")
@@ -274,7 +274,7 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await h.send_json({'t':'trusted-register','payload':{'pairs':[{'handle':handle,'guestPub':pub(stable)}]}})
   pin=(await self.message(h,'trusted-pin'))['pin']
   await h.send_json({'t':'short-create'});invite=await self.message(h,'short-code')
-  self.assertIn(handle,TRUSTED_ROUTES)
+  self.assertIn(handle,self.state.trusted_routes)
   async def challenge(hdl,attempt_pin):
    socket=await self.client.ws_connect('/ws',headers={'Origin':self.origin});self.sockets.append(socket)
    await socket.send_json({'t':'join-trusted','v':4,'handle':hdl,'pin':attempt_pin,'pub':ephemeral,'name':'Guest','resume':True})
@@ -290,12 +290,12 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await reject(handle,pin,attacker)
   await reject(handle,pin,stable,replay=old)
   await reject('8'*64,pin,stable)
-  self.assertIn((invite['code'],invite['pin']),SHORT_CODES)
+  self.assertIn((invite['code'],invite['pin']),self.state.short_codes)
   g,c=await challenge(handle,pin);await g.send_json({'t':'trusted-auth','signature':sig(stable,c)})
   pending=await self.message(g,'pending');self.assertTrue(pending['trusted']);self.assertEqual(pending['room'],room)
   request=await self.message(h,'request');self.assertTrue(request['trusted']);self.assertEqual(request['handle'],handle)
   self.assertEqual(request['devicePub'],pub(stable));self.assertEqual(request['pub'],ephemeral)
-  self.assertIn((invite['code'],invite['pin']),SHORT_CODES) # trusted PIN never consumes manual code
+  self.assertIn((invite['code'],invite['pin']),self.state.short_codes) # trusted PIN never consumes manual code
   await g.send_json({'t':'relay','to':hid,'payload':'not approved'})
   await h.send_json({'t':'approve','to':pending['id']})
   with self.assertRaises(asyncio.TimeoutError):await g.receive(timeout=.1)
@@ -312,15 +312,15 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
   await reject(handle,pin,stable)
   await h.send_json({'t':'trusted-register','payload':{'pairs':[]}})
   self.assertEqual((await self.message(h,'trusted-pin'))['pin'],changed)
-  self.assertNotIn(handle,TRUSTED_ROUTES)
+  self.assertNotIn(handle,self.state.trusted_routes)
   await reject(handle,changed,stable)
   await h.send_json({'t':'trusted-register','payload':{'pairs':[{'handle':handle,'guestPub':pub(stable)}]}})
-  await self.message(h,'trusted-pin');self.assertIn(handle,TRUSTED_ROUTES)
+  await self.message(h,'trusted-pin');self.assertIn(handle,self.state.trusted_routes)
   await h.send_json({'t':'leave'})
   for _ in range(100):
-   if handle not in TRUSTED_ROUTES:break
+   if handle not in self.state.trusted_routes:break
    await asyncio.sleep(.01)
-  self.assertNotIn(handle,TRUSTED_ROUTES)
+  self.assertNotIn(handle,self.state.trusted_routes)
 
  async def test_relay_paces_without_dropping(self):
   room='d'*64;h=await self.socket('create',room,'Host')

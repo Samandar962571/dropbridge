@@ -1,10 +1,12 @@
 name: Publish DropBridge release
+# Publication is an explicit owner action, never a side effect of merging.
 on:
-  push:
-    branches: [main]
-    paths: [package.json]
-    tags: ['v[0-9]*']
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 'Full current main commit SHA approved for public release'
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -25,28 +27,16 @@ jobs:
         id: version
         shell: bash
         env:
-          BEFORE_SHA: ${{ github.event.before }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo 'Run only from main.'; exit 1; }
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Full commit SHA required.'; exit 1; }
           git fetch origin main
-          git merge-base --is-ancestor "$(git rev-parse HEAD)" origin/main || { echo 'Release source must already be on main.'; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" && "$(git rev-parse origin/main)" == "$EXPECTED_SHA" ]] || { echo 'Approved SHA must match current main.'; exit 1; }
           version="$(python -c 'import json; print(json.load(open("package.json"))["version"])')"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid release version in package.json'; exit 1; }
-          tag="v$version"
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            [[ "$GITHUB_REF" == "refs/tags/$tag" ]] || { echo 'Git tag must match package.json version'; exit 1; }
-          else
-            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo 'Run the manual release from main only'; exit 1; }
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            previous="$(git show "$BEFORE_SHA:package.json" | python -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
-            if [[ "$previous" == "$version" ]]; then
-              echo 'package.json changed, but version did not; no release needed.'
-              echo 'publish=false' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          printf 'version=%s\ntag=%s\npublish=true\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid release version.'; exit 1; }
+          printf 'version=%s\ntag=v%s\npublish=true\n' "$version" "$version" >> "$GITHUB_OUTPUT"
   regression:
     needs: validate
     if: needs.validate.outputs.publish == 'true'
@@ -67,6 +57,8 @@ jobs:
       DROPBRIDGE_ANDROID_KEY_ALIAS: ${{ secrets.DROPBRIDGE_ANDROID_KEY_ALIAS }}
       DROPBRIDGE_ANDROID_KEY_PASSWORD: ${{ secrets.DROPBRIDGE_ANDROID_KEY_PASSWORD }}
   publish:
+    # Configure required reviewers for this environment in repository settings.
+    environment: release
     needs: [validate, regression, windows, android]
     runs-on: ubuntu-latest
     permissions:
@@ -104,6 +96,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git fetch origin main
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo 'main changed after approval; dispatch again.'; exit 1; }
           cd release
           # Explicitly check expected asset names and all checksums before publishing.
           test -s DropBridge-Setup-x64.exe

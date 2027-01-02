@@ -12,7 +12,7 @@ class Preferences:
         self.theme="light"
         self.name="".join(c for c in socket.gethostname() if c.isprintable()).strip()[:32] or "My computer"
         self.pair={field:True for field in self.PAIR_FIELDS}
-        self.workspace={"mode":"normal","autoFiles":True,"autoSend":False,"autoTransfers":True,"lanFirst":True}
+        self.workspace={"mode":"normal","autoFiles":True,"autoSend":False,"autoTransfers":True,"lanFirst":True,"connectionChoice":"auto"}
         try:
             data=json.loads(self.file.read_text(encoding="utf-8"))
             value=data.get("theme")
@@ -26,6 +26,8 @@ class Preferences:
             if saved.get("mode") in ("normal","chat","clipboard"):self.workspace["mode"]=saved["mode"]
             for field in ("autoFiles","autoSend","autoTransfers","lanFirst"):
                 if isinstance(saved.get(field),bool):self.workspace[field]=saved[field]
+            choice=saved.get("connectionChoice")
+            self.workspace["connectionChoice"]=choice if choice in ("auto","online","host","join") else ("auto" if self.workspace["lanFirst"] else "online")
         except (OSError,ValueError,TypeError,AttributeError):pass
 
     def _save(self,theme=None,name=None,pair=None,workspace=None):
@@ -60,9 +62,15 @@ class Preferences:
         return dict(self.workspace)
 
     def set_workspace_preferences(self,data):
-        values={field:data[field] for field in ("mode","autoFiles","autoSend","autoTransfers","lanFirst") if field in data}
+        values={field:data[field] for field in ("mode","autoFiles","autoSend","autoTransfers","lanFirst","connectionChoice") if field in data}
         if not values or ("mode" in values and values["mode"] not in ("normal","chat","clipboard")) or any(field in values and not isinstance(values[field],bool) for field in ("autoFiles","autoSend","autoTransfers","lanFirst")):
             raise ValueError("Invalid workspace preferences")
+        if "connectionChoice" in values and values["connectionChoice"] not in ("auto","online","host","join"):
+            raise ValueError("Invalid connection preference")
+        if "connectionChoice" in values:
+            values["lanFirst"]=values["connectionChoice"]!="online"
+        elif "lanFirst" in values:
+            values["connectionChoice"]="auto" if values["lanFirst"] else "online"
         updated={**self.workspace,**values}
         self._save(workspace=updated)
         self.workspace=updated

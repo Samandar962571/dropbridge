@@ -2,7 +2,7 @@
 from ui_helpers import open_join,join_room,mock_save_dialog
 import os, subprocess, sys, time, urllib.request, hashlib, re
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 ROOT=Path(__file__).resolve().parents[1]
 PORT=18945;URL=f'http://127.0.0.1:{PORT}'
@@ -43,12 +43,12 @@ def tab(p,view):
  loc=p.locator('#tab-'+view)
  if loc.is_visible():loc.click()
 def join(h,p,label,link):
- p.goto(link);p.wait_for_function("document.getElementById('code').value.length===22");p.locator('#device').fill(label);join_room(p)
+ p.goto(link);expect(p.locator("#code")).to_have_value(re.compile(r"^.{22}$"),timeout=20000);p.locator('#device').fill(label);join_room(p)
  tab(h,'devices');h.get_by_text(label+' wants to connect.').wait_for()
  h.locator('#requests .request').filter(has_text=label).get_by_role('button',name='Approve',exact=True).click()
  p.locator('#room').wait_for(state='visible')
 def text_to(p,text):
- tab(p,'send');p.locator('#text').fill(text);p.locator('#text').press('Enter');p.wait_for_function("document.querySelector('#text').value===''")
+ tab(p,'send');p.locator('#text').fill(text);p.locator('#text').press('Enter');expect(p.locator("#text")).to_have_value("",timeout=20000)
 def choose_file(p,name,data):
  tab(p,'send');p.locator('#files').set_input_files({'name':name,'mimeType':'application/octet-stream','buffer':data});p.locator('#send-files').click()
 def row(p,name):return p.locator('#transfers .transfer').filter(has_text=name)
@@ -78,7 +78,7 @@ try:
   _,b=create_peer(browser,'Phone',True,relay=RELAY_ONLY);join(h,b,'Phone',link)
   tab(b,'devices')
   route=re.compile('Encrypted relay ready') if RELAY_ONLY else re.compile('Local direct|Online direct|Direct route unverified|Direct • encrypted')
-  h.get_by_text(route).wait_for(timeout=30000);b.get_by_text(route).wait_for(timeout=30000)
+  h.locator('.route-label').filter(has_text=route).first.wait_for(timeout=30000);b.locator('.route-label').filter(has_text=route).first.wait_for(timeout=30000)
   if RELAY_ONLY:assert h.locator('#state').inner_text()=='Online relay'
   print('QR approval and '+('relay-only' if RELAY_ONLY else 'real WebRTC direct'),flush=True)
   _,c=create_peer(browser,'Relay PC',relay=True,disk=True)
@@ -279,7 +279,7 @@ try:
   assert b.locator('#device').input_value()=='Phone'
   h.locator('#create').click();h.locator('#room').wait_for();h.locator('#copy-invite').click();new_link=h.evaluate('navigator.clipboard.readText()')
   join(h,b,'Phone',new_link)
-  h.get_by_text(route).wait_for(timeout=30000);h.locator('#chat-open').click();h.locator('#chat-target').select_option(label='Phone')
+  h.locator('.route-label').filter(has_text=route).first.wait_for(timeout=30000);h.locator('#chat-open').click();h.locator('#chat-target').select_option(label='Phone')
   b.locator('#chat-open').click();b.locator('#chat-target').select_option(label='Laptop')
   h.locator('#chat-files').set_input_files({'name':'new-session-consent.bin','mimeType':'application/octet-stream','buffer':b'new session'})
   h.locator('#chat-file-draft-send').click()

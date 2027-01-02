@@ -204,7 +204,17 @@ public final class RoomClient implements AutoCloseable {
         return new String[]{normalizeBase(u.getScheme()+"://"+u.getRawAuthority()),secret};
     }
     private OkHttpClient makeHttp(String server){
-        OkHttpClient.Builder b=new OkHttpClient.Builder().connectTimeout(13,TimeUnit.SECONDS).readTimeout(65,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS)
+        final URI origin;
+        try{origin=URI.create(normalizeBase(server));}
+        catch(Exception e){throw new IllegalArgumentException("Invalid room origin",e);}
+        final int port=origin.getPort()==-1?443:origin.getPort();
+        OkHttpClient.Builder b=new OkHttpClient.Builder()
+                .addInterceptor(chain->{
+                    okhttp3.HttpUrl url=chain.request().url();
+                    if(!url.scheme().equals(origin.getScheme())||!url.host().equalsIgnoreCase(origin.getHost())||url.port()!=port)
+                        throw new IOException("Room request left the approved origin");
+                    return chain.proceed(chain.request());
+                }).connectTimeout(13,TimeUnit.SECONDS).readTimeout(65,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS)
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(true);
         // Android may keep mobile data as the default network when attached
         // to an offline hotspot. Route only this client's LAN sockets via

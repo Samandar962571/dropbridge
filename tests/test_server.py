@@ -322,6 +322,47 @@ class RoomTests(unittest.IsolatedAsyncioTestCase):
    await asyncio.sleep(.01)
   self.assertNotIn(handle,self.state.trusted_routes)
 
+ @patch.dict("os.environ", {"DROPBRIDGE_LAN_MODE":"0"})
+ async def test_native_lan_state_allows_binary_burst_without_process_env(self):
+  # Native Windows sets LAN mode on ServerState, not on the process.
+  app=make_app(lan_mode=True,stun_url="",relay_bytes_per_minute=32*60*MIB,
+               relay_global_bytes_per_minute=64*60*MIB)
+  async with TestClient(TestServer(app)) as client:
+   origin=str(client.make_url('/')).rstrip('/')
+   async def connect(kind,name):
+    ws=await client.ws_connect('/ws',headers={'Origin':origin})
+    await ws.send_json({'t':kind,'room':'f'*64,'name':name,'v':4})
+    return ws
+   async def message(ws,kind):
+    for _ in range(12):
+     m=await ws.receive(timeout=4)
+     self.assertEqual(m.type,WSMsgType.TEXT)
+     data=json.loads(m.data)
+     if data['t']==kind:return data
+     if data['t'] in ('error','ended'):self.fail(str(data))
+    self.fail('Missing '+kind)
+   h=await connect('create','Host');hid=(await message(h,'welcome'))['id'];await message(h,'roster')
+   g=await connect('join','Guest');gid=(await message(g,'pending'))['id'];await message(h,'request')
+   await h.send_json({'t':'approve','to':gid});await message(g,'welcome')
+   await message(g,'roster');await message(h,'roster')
+   # Exercise the frame-count boundary and actual 48 KiB encrypted chunks.
+   frames=[hid.encode()+bytes([0xD2])+b'x'*49,
+           hid.encode()+bytes([0xD2])+b'x'*(BINARY_MAX-25)]
+   counts=[400,320]
+   async def receive():
+    for frame,count in zip(frames,counts):
+     expected=gid.encode()+frame[24:]
+     for _ in range(count):
+      m=await h.receive(timeout=5)
+      self.assertEqual(m.type,WSMsgType.BINARY, str(m.data)[:100])
+      self.assertEqual(m.data,expected)
+   async def send_frames():
+    for frame,count in zip(frames,counts):
+     for _ in range(count):await g.send_bytes(frame)
+   await asyncio.gather(send_frames(),receive())
+   await g.send_json({'t':'ping'});await message(g,'pong')
+   await g.close();await h.close()
+
  async def test_relay_paces_without_dropping(self):
   room='d'*64;h=await self.socket('create',room,'Host')
   hid=(await self.message(h,'welcome'))['id'];await self.message(h,'roster')

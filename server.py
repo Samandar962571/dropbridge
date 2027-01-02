@@ -438,10 +438,13 @@ async def websocket(request):
         async for msg in ws:
             if room["members"].get(pid) is not member: break
             now=time.monotonic()
-            # LAN file frames are 48 KiB; 32 MiB/s needs ~683 frames/s.
-            # Keep control-message limits and the public relay limit unchanged.
-            history=recent_binary if os.getenv("DROPBRIDGE_LAN_MODE")=="1" and msg.type==WSMsgType.BINARY else recent
-            limit=1000 if history is recent_binary else 250
+            # LAN is configured per application (including the Windows host),
+            # not necessarily through a process-wide environment variable.
+            # Count ciphertext frames separately from control messages. At
+            # 32 MiB/s, 48 KiB chunks plus the 4 MiB burst fit under 1000/s.
+            binary = msg.type == WSMsgType.BINARY
+            history = recent_binary if binary else recent
+            limit = (1000 if state.lan_mode else 250) if binary else 250
             while history and history[0]<now-1: history.popleft()
             history.append(now)
             if len(history)>limit:

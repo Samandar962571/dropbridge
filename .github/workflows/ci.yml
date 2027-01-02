@@ -23,6 +23,7 @@ jobs:
         with:
           node-version: '22'
       - run: pip install -r requirements.txt playwright cryptography
+      - run: python tests/test_audit_stability.py
       - run: python tests/test_server.py
       - run: python tests/test_desktop.py
       - run: python tests/test_auto_room.py

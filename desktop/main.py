@@ -68,15 +68,13 @@ class LocalService:
         elif mode=="join":lan_url(address)
         else:address=None
         if mode=="host" and not (self.lan_runner and self.address==address):
-            os.environ["STUN_URL"]=""
-            os.environ["DROPBRIDGE_LAN_MODE"]="1"
-            os.environ["RELAY_BYTES_PER_MINUTE"]=str(32*1024*1024*60)
-            os.environ["RELAY_GLOBAL_BYTES_PER_MINUTE"]=str(64*1024*1024*60)
             import server
             from aiohttp import web
             from desktop.nearby import NearbyBroker
-            broker=NearbyBroker(address,lambda rid:server.ROOMS.get(rid))
-            runner=web.AppRunner(server.make_app(nearby_broker=broker),access_log=None)
+            state=server.ServerState(lan_mode=True,stun_url="",relay_bytes_per_minute=32*1024*1024*60,
+                                     relay_global_bytes_per_minute=64*1024*1024*60,trusted_proxy_hops=0)
+            broker=NearbyBroker(address,state.rooms.get)
+            runner=web.AppRunner(server.make_app(nearby_broker=broker,state=state),access_log=None)
             await runner.setup()
             try:await web.TCPSite(runner,address,LAN_PORT).start()
             except Exception:
@@ -201,7 +199,13 @@ def main():
         return
     shares=PendingShares()
     if a.share:shares.enqueue(a.files)
-    service=LocalService(Clipboard(pyperclip),identity=DeviceIdentity(),external_shares=shares)
+    from desktop.preferences import Preferences
+    identity=DeviceIdentity()
+    choice=Preferences(identity.directory).workspace_preferences()["connectionChoice"]
+    # Restore the preference without starting a LAN host or joining a peer.
+    # Host/join is performed only after an explicit user action.
+    service=LocalService(Clipboard(pyperclip),mode="auto" if choice=="auto" else "online",
+                         identity=identity,external_shares=shares)
     tray_ready=threading.Event();quitting=threading.Event();view_loaded=threading.Event();share_wakeup=threading.Event();icon=None
     listener=WindowsShareListener(shares,share_wakeup.set)
     try:

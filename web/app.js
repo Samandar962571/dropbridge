@@ -171,7 +171,12 @@ async function createPreferredRoom(online=false,directShareIds=null){
  try{
   await pairPrefsPending;await saveDeviceName();
   if(!online&&connectionPreference==='join'){notice('Enter the host address and join using Windows connection settings.');return}
-  if(!online&&connectionPreference==='host'&&nativeMode==='host'){await setup(true,null,directShareIds);return}
+  if(!online&&connectionPreference==='host'){
+   if(nativeMode==='host'){await setup(true,null,directShareIds);return}
+   const info=await nativeCall('mode-set',{mode:'host',address:$('native-adapter').value||null});
+   sessionStorage.setItem(NEARBY_PENDING,JSON.stringify({kind:'auto-create',ids:directShareIds||[],expires:Date.now()+45000}));
+   location.replace('/');return;
+  }
   const info=online||connectionPreference==='online'||!uiPrefs.lanFirst?await nativeCall('online-room'):await nativeCall('auto-room');
   if(info.mode!==nativeMode){
    sessionStorage.setItem(NEARBY_PENDING,JSON.stringify({kind:online||!uiPrefs.lanFirst?'online-create':'auto-create',ids:directShareIds||[],expires:Date.now()+45000}));
@@ -231,11 +236,11 @@ function loadPairPrefs(){
 let pairPrefs=loadPairPrefs();
 const UI_PREFS_KEY='dropbridge-workspace-prefs-v1';
 function loadUiPrefs(){
- if(isNative){const mode=document.querySelector('meta[name="dropbridge-native-workspace-mode"]')?.content,files=document.querySelector('meta[name="dropbridge-native-auto-files"]')?.content,send=document.querySelector('meta[name="dropbridge-native-auto-send"]')?.content;return {mode:['normal','chat','clipboard'].includes(mode)?mode:'normal',autoFiles:files!=='false',autoSend:send==='true',autoTransfers:document.querySelector('meta[name="dropbridge-native-auto-transfers"]')?.content!=='false',lanFirst:document.querySelector('meta[name="dropbridge-native-lan-first"]')?.content!=='false'}}
+ if(isNative){const mode=document.querySelector('meta[name="dropbridge-native-workspace-mode"]')?.content,files=document.querySelector('meta[name="dropbridge-native-auto-files"]')?.content,send=document.querySelector('meta[name="dropbridge-native-auto-send"]')?.content;return {mode:['normal','chat','clipboard'].includes(mode)?mode:'normal',autoFiles:files!=='false',autoSend:send==='true',autoTransfers:document.querySelector('meta[name="dropbridge-native-auto-transfers"]')?.content!=='false',lanFirst:document.querySelector('meta[name="dropbridge-native-lan-first"]')?.content!=='false',connectionChoice:document.querySelector('meta[name="dropbridge-native-connection-choice"]')?.content}}
  try{const l=JSON.parse(localStorage.getItem(UI_PREFS_KEY)||'{}');return {mode:['normal','chat','clipboard'].includes(l.mode)?l.mode:'normal',autoFiles:l.autoFiles!==false,autoSend:l.autoSend===true,autoTransfers:l.autoTransfers!==false,lanFirst:l.lanFirst!==false,connectionChoice:l.connectionChoice}}catch{return {mode:'normal',autoFiles:true,autoSend:false,autoTransfers:true,lanFirst:true}}
 }
 const uiPrefs=loadUiPrefs();
-let connectionPreference=!isNative&&['auto','online','lan'].includes(uiPrefs.connectionChoice)?uiPrefs.connectionChoice:uiPrefs.lanFirst?'auto':'online';
+let connectionPreference=(isNative?['auto','online','host','join']:['auto','online','lan']).includes(uiPrefs.connectionChoice)?uiPrefs.connectionChoice:uiPrefs.lanFirst?'auto':'online';
 const PENDING_CONNECTION='dropbridge-next-connection-v1';
 function pendingConnection(){try{const v=localStorage.getItem(PENDING_CONNECTION);return ['auto','online','host','join'].includes(v)?v:null}catch{return null}}
 function savePendingConnection(value){try{if(value)localStorage.setItem(PENDING_CONNECTION,value);else localStorage.removeItem(PENDING_CONNECTION)}catch{}}
@@ -249,7 +254,7 @@ async function applyPendingNativeConnection(){
  for(let attempt=0;attempt<5;attempt++){
   try{
    await nativeCall('mode-set',{mode:value,address:value==='host'?$('native-adapter').value||null:value==='join'?$('native-address').value.trim():null});
-   await nativeCall('workspace-preferences-set',{lanFirst:value!=='online'});
+   await nativeCall('workspace-preferences-set',{connectionChoice:value});
    savePendingConnection(null);location.replace('/');return;
   }catch(e){if(attempt===4){$('create').disabled=false;$('join').disabled=false;notice('Next connection mode could not be applied: '+e.message);return}await sleep(700)}
  }
@@ -269,13 +274,13 @@ async function changeConnectionPreference(value){
   }
   await pairPrefsPending.catch(()=>{});await saveDeviceName();
   await nativeCall('mode-set',{mode:value,address:value==='host'?$('native-adapter').value||null:value==='join'?$('native-address').value.trim():null});
-  await nativeCall('workspace-preferences-set',{lanFirst:value!=='online'});
+  await nativeCall('workspace-preferences-set',{connectionChoice:value});
   savePendingConnection(null);connectionPreference=value;const code=$('code').value.trim();location.replace('/'+(validId(code)?'#join='+code:''));return;
  }
  connectionPreference=value;uiPrefs.connectionChoice=value;uiPrefs.lanFirst=value!=='online';saveUiPrefs();syncSettings();
  notice(!$('room').hidden?'Saved for the next connection.':value==='lan'?'LAN-first direct connection preferred.':value==='online'?'Online connection preferred.':'Automatic connection preference restored.');
 }
-const v3=initV3({isNative:isNative&&!!document.querySelector('meta[name="dropbridge-native-save"]'),nativeCall,notice,getLan:()=>uiPrefs.lanFirst,
+const v3=initV3({isNative,nativeSave:!!document.querySelector('meta[name="dropbridge-native-save"]'),nativeCall,notice,getLan:()=>uiPrefs.lanFirst,
  setLan:async value=>changeConnectionPreference(value?'auto':'online'),setConnection:changeConnectionPreference,getConnection:()=>connectionPreference});
 if(!isNative){const online=$('create-online');if(online)online.closest('details').hidden=true;}
 function saveUiPrefs(){
@@ -323,7 +328,7 @@ async function nativeCall(action,options={}){
 }
 const IS_MOBILE=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 const MAX_MEMORY=(IS_MOBILE?128:256)*1024*1024,MAX_DIRECT=1024*1024*1024,MAX_RELAY=(isNative&&nativeBase.startsWith("http://")?1024:50)*1024*1024,CHUNK=CHUNK_SIZE,ACK_EVERY=8,WINDOW_DIRECT=96,WINDOW_LAN=64,WINDOW_RELAY=24,MAX_INBOX=100;
-const CAN_SAVE=typeof window.showSaveFilePicker==='function'&&isSecureContext;
+const CAN_SAVE=(isNative&&!!document.querySelector('meta[name="dropbridge-native-save"]'))||(typeof window.showSaveFilePicker==='function'&&isSecureContext);
 const MAX_RECEIVE=CAN_SAVE?MAX_DIRECT:MAX_MEMORY;
 let ws,room,secret,me,host=false,identity,material,config={stun:'',relayFileLimit:MAX_RELAY},generation=0;
 const peers=new Map(),selection=new Set(),explicitSelection=new Set(),requests=new Map(),incoming=new Map(),outgoing=new Map(),urls=new Set(),seen=new Map(),completedIncoming=new Map();
@@ -893,13 +898,18 @@ function clearRoom(revoke=true){
 }
 function attachSocket(g,first,onClose,onError){
  const socket=new WebSocket(socketURL());ws=socket;socket.binaryType='arraybuffer';wsQueue=Promise.resolve();
+ let queuedFrames=0,queuedBytes=0;
  socket.onopen=()=>{if(g===generation&&ws===socket)socket.send(JSON.stringify(first))};
  socket.onmessage=e=>{
   if(g!==generation||ws!==socket)return;
+  const size=typeof e.data==='string'?e.data.length*2:e.data.byteLength;
+  if(++queuedFrames>1024||(queuedBytes+=size)>48*1024*1024){
+   notice('Connection input limit reached. Reconnect before retrying.');socket.close(4009,'Input limit');return;
+  }
   wsQueue=wsQueue.then(async()=>{if(g===generation&&ws===socket){
    if(typeof e.data==='string')await handleServer(JSON.parse(e.data));
    else{const frame=new Uint8Array(e.data),from=new TextDecoder().decode(frame.subarray(0,24)),p=peers.get(from);if(p?.key)queueChunk(p,frame.subarray(24),'relay')}
-  }}).catch(err=>{if(g===generation&&ws===socket)notice(err.message||'Connection error')});
+  }}).catch(err=>{if(g===generation&&ws===socket)notice(err.message||'Connection error')}).finally(()=>{queuedFrames--;queuedBytes-=size});
  };
  socket.onerror=()=>{if(g===generation&&ws===socket&&onError)onError()};
  socket.onclose=()=>{
@@ -1186,8 +1196,26 @@ async function handleSignal(p,s){
   }
  }catch(e){console.warn('Direct negotiation unavailable:',e.message);askReconnect(p)}
 }
-function queuePacket(p,encoded,route){const g=generation;p.queue=p.queue.then(async()=>{if(g!==generation||peers.get(p.id)!==p)return;const m=await unpack(p.key,room,p.id,me,encoded);if(g===generation)await handlePacket(p,m,route)}).catch(()=>{if(g===generation)notice('Rejected an invalid or corrupted message.')})}
-function queueChunk(p,encoded,route){const g=generation;p.queue=p.queue.then(async()=>{if(g!==generation||peers.get(p.id)!==p)return;const m=await unpackChunk(p.key,room,p.id,me,encoded);if(g===generation)await handleChunk(p,m,route)}).catch(()=>{if(g===generation)notice('Rejected an invalid or corrupted file chunk.')})}
+// Decryption and disk writes are serialized per peer. Bound queued ciphertext
+// so an approved but faulty peer cannot grow this promise chain indefinitely.
+function queueInbound(p,encoded,route,isChunk){
+ if(p.inboundBlocked)return;
+ const size=typeof encoded==='string'?encoded.length*2:encoded.byteLength;
+ p.inboundFrames??=0;p.inboundBytes??=0;
+ if(p.inboundFrames>=512||p.inboundBytes+size>32*1024*1024){
+  p.inboundBlocked=true;try{p.dc?.close()}catch{}
+  notice('Device input limit reached. Remove and reconnect that device.');return;
+ }
+ p.inboundFrames++;p.inboundBytes+=size;const g=generation;
+ p.queue=p.queue.then(async()=>{
+  if(p.inboundBlocked||g!==generation||peers.get(p.id)!==p)return;
+  if(isChunk){const m=await unpackChunk(p.key,room,p.id,me,encoded);if(g===generation)await handleChunk(p,m,route)}
+  else{const m=await unpack(p.key,room,p.id,me,encoded);if(g===generation)await handlePacket(p,m,route)}
+ }).catch(()=>{if(g===generation)notice('Rejected an invalid or corrupted message.')})
+   .finally(()=>{p.inboundFrames--;p.inboundBytes-=size});
+}
+function queuePacket(p,encoded,route){queueInbound(p,encoded,route,false)}
+function queueChunk(p,encoded,route){queueInbound(p,encoded,route,true)}
 async function binaryPacket(p,x,seq,data,prepared=null){
  if(x.cancelled)throw Error('Cancelled');
  const encoded=prepared||await packChunk(p.key,room,me,p.id,x.id,seq,data);
@@ -1266,11 +1294,27 @@ async function sendText(clipboard=false){
  const targets=selected();if(!targets.length)return notice('Select recipients.');
  const g=generation;textSending=true;enable();
  const sent=await sendTextPayload(text,targets,clipboard===true);
- if(g!==generation)return;textSending=false;if(sent.every(Boolean)&&$('text').value===text)$('text').value='';else if(sent.some(Boolean)&&!sent.every(Boolean))notice('Sent to some recipients. Draft kept for the others.');enable();
+ if(g!==generation)return;textSending=false;if(sent.every(Boolean)&&$('text').value===text)$('text').value='';else if(!sent.every(Boolean))notice('Some deliveries were not confirmed. Draft kept; check recipients before resending.');enable();
 }
 async function sendTextPayload(text,targets,clipboard){
-
- return Promise.all(targets.map(async p=>{let x,id;try{x=transferCard((clipboard?'Clipboard → ':'Text → ')+p.name,clipboard?'Clipboard message':'Encrypted message','out');id=randomId();x.peer=p.id;x.id=id;x.done=false;outgoing.set(idFor(p,id),x);x.set('Sending…');await chatPacket(p,{t:'text',id,text,...(clipboard?{clipboard:true}:{})});setTimeout(()=>{if(!x.done){x.done=true;x.set('Delivery not confirmed');x.card.dataset.done='1';outgoing.delete(idFor(p,id))}},15000);return true}catch(e){if(x){x.done=true;x.set('Send failed');x.card.dataset.done='1';if(id)outgoing.delete(idFor(p,id))}notice(e.message);return false}}));
+ return Promise.all(targets.map(async p=>{
+  let x,id,timer;
+  try{
+   x=transferCard((clipboard?'Clipboard → ':'Text → ')+p.name,clipboard?'Clipboard message':'Encrypted message','out');
+   id=randomId();x.peer=p.id;x.id=id;x.done=false;outgoing.set(idFor(p,id),x);x.set('Sending…');
+   // Register before sending so a fast receipt cannot race the waiter.
+   const confirmed=new Promise(resolve=>{
+    x.confirm=ok=>{clearTimeout(timer);resolve(ok)};
+    timer=setTimeout(()=>{x.done=true;x.set('Delivery not confirmed. Check before resending.');x.card.dataset.done='1';outgoing.delete(idFor(p,id));resolve(false)},15000);
+   });
+   await chatPacket(p,{t:'text',id,text,...(clipboard?{clipboard:true}:{})});
+   return await confirmed;
+  }catch(e){
+   clearTimeout(timer);x?.confirm?.(false);
+   if(x){x.done=true;x.set('Send failed');x.card.dataset.done='1';if(id)outgoing.delete(idFor(p,id))}
+   notice(e.message);return false
+  }
+ }));
 }
 function markSeen(p,id){const key=idFor(p,id);if(seen.has(key))return false;seen.set(key,true);if(seen.size>1000)seen.delete(seen.keys().next().value);return true}
 function addFileList(arr){
@@ -1353,12 +1397,12 @@ async function offerFile(p,f,chatScope=null,directShare=false){
  x.set('Checking best available connection…');
  let cancelled=false;x.actions.append(button('Cancel',()=>{cancelled=true;x.set('Cancelled');x.card.dataset.done='1';x.actions.replaceChildren()},'danger'));
  let route=preferNativeLanRelay(isNative,config.lanMode,f.size,Math.min(MAX_RELAY,config.relayFileLimit,p.maxReceive))?'relay':(await preferDirect(p,f,()=>cancelled||generation!==g)?'direct':'relay');
- if(cancelled)return;if(g!==generation){x.set('Connection interrupted; send again after reconnecting.');x.card.dataset.done='1';x.actions.replaceChildren();return}
+ if(cancelled)return false;if(g!==generation){x.set('Connection interrupted; send again after reconnecting.');x.card.dataset.done='1';x.actions.replaceChildren();return null}
  x.actions.replaceChildren();
- if(peers.get(p.id)!==p){x.set('Device disconnected');x.card.dataset.done='1';return}
+ if(peers.get(p.id)!==p){x.set('Device disconnected');x.card.dataset.done='1';return null}
  const limit=route==='direct'?Math.min(MAX_DIRECT,p.maxReceive):Math.min(config.relayFileLimit,MAX_RELAY,p.maxReceive);
  x.subTitle.textContent=bytes(f.size)+' • '+routeLabel(p,route);
- if(f.size>limit){x.set('File too large for '+route+' or receiver. Max '+bytes(limit));x.card.dataset.done='1';return}
+ if(f.size>limit){x.set('File too large for '+route+' or receiver. Max '+bytes(limit));x.card.dataset.done='1';return null}
  const id=randomId(),k=idFor(p,id);let delivered=false;Object.assign(x,{peer:p.id,id,route,file:f,size:f.size,ack:-2,sent:-1,cancelled:false,retries:0});
  outgoing.set(k,x);const progress=el('progress');progress.max=f.size||1;progress.value=0;x.card.append(progress);x.progress=progress;
  x.set('Waiting for acceptance');
@@ -1398,11 +1442,18 @@ async function sendFiles(batch=null,recipients=null,automatic=false,directShare=
  if(filesSending||uiPrefs.mode==='clipboard')return;
  const targets=recipients||selected(),chosen=batch||files.slice(),g=generation;if(!targets.length||!chosen.length)return notice('Select files and recipients');
  if(automatic&&(!eligibleAutoTargets(targets,explicitSelection,peers,!directShare).length||(directShare&&targets.some(p=>!p.directShare))))return notice('Recipient changed. Review and send again.');
+ const wasDraft=new Set(files);
  filesSending=true;files=files.filter(f=>!chosen.includes(f));renderFiles();
- const status=$('file-batch-status');status.hidden=false;let finished=0;const successful=new Map(chosen.map(f=>[f,0]));
+ const status=$('file-batch-status');status.hidden=false;let finished=0;const successful=new Map(chosen.map(f=>[f,0])),unoffered=new Map(chosen.map(f=>[f,0]));
  const total=targets.length*chosen.length;setText(status,'Processing '+total+' file transfer'+(total===1?'':'s')+'…');
- try{await Promise.all(targets.map(async p=>{for(const f of chosen){if(g!==generation||peers.get(p.id)!==p)break;try{if(await offerFile(p,f,null,directShare||!!(f.externalId&&p.directShare)))successful.set(f,successful.get(f)+1)}catch(e){notice(e.message)}finally{if(g===generation){finished++;setText(status,finished+' / '+total+' processed · see Transfers for results')}}}}))}
- finally{if(g===generation){for(const f of chosen)if(f.externalId&&successful.get(f)===targets.length)await removeExternalFile(f.externalId).catch(()=>{});filesSending=false;status.hidden=true;enable();maybeSendExternal()}}
+ try{await Promise.all(targets.map(async p=>{for(const f of chosen){if(g!==generation||peers.get(p.id)!==p)break;try{const result=await offerFile(p,f,null,directShare||!!(f.externalId&&p.directShare));if(result===true)successful.set(f,successful.get(f)+1);else if(result===null)unoffered.set(f,unoffered.get(f)+1)}catch(e){notice(e.message)}finally{if(g===generation){finished++;setText(status,finished+' / '+total+' processed · see Transfers for results')}}}}))}
+ finally{if(g===generation){
+  for(const f of chosen)if(f.externalId&&successful.get(f)===targets.length)await removeExternalFile(f.externalId).catch(()=>{});
+  const unsent=chosen.filter(f=>wasDraft.has(f)&&!f.externalId&&unoffered.get(f)===targets.length&&!files.includes(f));
+  for(const f of unsent)if(files.length<20)files.push(f);
+  if(unsent.length){renderFiles();notice('Unconfirmed files kept in the draft. Check the receiver before resending.')}
+  filesSending=false;status.hidden=true;enable();maybeSendExternal()
+ }}
 }
 function finishIncoming(x,status){
  if(x.done)return;x.done=true;x.card.dataset.done='1';x.set(status);x.actions.replaceChildren();
@@ -1413,7 +1464,7 @@ function finishIncoming(x,status){
 async function acceptFile(p,x,always=false,toDisk=false){
  if(x.accepted||x.accepting||x.done)return;
  if(!toDisk&&receivedBytes+x.size>MAX_MEMORY){x.set('Memory limit reached. Discard a completed file or choose Save to disk.');if(always&&!x.chatFile)p.autoAccept=false;renderPeers();return}
- if(toDisk&&!CAN_SAVE&&!isNative){x.set('Direct-to-disk saving is not supported in this browser.');return}
+ if(toDisk&&!CAN_SAVE){x.set('Direct-to-disk saving is not supported in this browser.');return}
  x.accepting=true;
  if(toDisk){
   try{
@@ -1484,7 +1535,7 @@ async function handlePacket(p,m,route){
   }
   x.card.dataset.done='1';notice('New text received from '+p.name+'. Open Inbox.');if(uiPrefs.autoTransfers)showInbox();await packet(p,{t:'received',id:m.id});break;
  }
- case 'received':if(out&&!out.file){out.done=true;out.set('Delivered ✓');out.card.dataset.done='1';outgoing.delete(key)}break;
+ case 'received':if(out&&!out.file){out.confirm?.(true);out.done=true;out.set('Delivered ✓');out.card.dataset.done='1';outgoing.delete(key)}break;
  case 'offer':{
   if(inc||!markSeen(p,m.id)||typeof m.name!=='string'||!Number.isSafeInteger(m.size)||m.size<0||!['direct','relay'].includes(m.route)||m.route!==route||m.size>(m.route==='direct'?MAX_RECEIVE:Math.min(MAX_RELAY,config.relayFileLimit))){await packet(p,{t:'decline',id:m.id});return}
   if(incoming.size>=12)return packet(p,{t:'decline',id:m.id});
@@ -1507,7 +1558,7 @@ async function handlePacket(p,m,route){
    if(!chatFile&&!directShare&&uiPrefs.autoFiles){x.actions.append(button('Always accept',()=>acceptFile(p,x,true,false),'secondary'));
    const hint=el('small','Always accept allows this device to send files for this room only. You can revoke it in Devices.');x.card.append(hint)}
   }
-  if(CAN_SAVE||isNative)x.actions.append(button(x.size>MAX_MEMORY?'Save & accept':'Save to disk',()=>acceptFile(p,x,false,true),memoryAvailable?'secondary':'primary'));
+  if(CAN_SAVE)x.actions.append(button(x.size>MAX_MEMORY?'Save & accept':'Save to disk',()=>acceptFile(p,x,false,true),memoryAvailable?'secondary':'primary'));
   x.actions.append(button('Decline',()=>{finishIncoming(x,'Declined');packet(p,{t:'decline',id:x.id}).catch(()=>{})},'linkbtn'));
   if(!memoryAvailable)x.set(CAN_SAVE?'Choose where to save this file.':'Receiver memory is full; decline or discard completed files.');
   if(chatFile&&!directShare&&p.chatAutoScopes?.has(x.chatScope)&&uiPrefs.mode!=='clipboard'&&memoryAvailable){x.set('Automatically accepted for this chat session');await acceptFile(p,x,false,false)}
@@ -1727,7 +1778,7 @@ if(isNative){
   nativeCall('mode-info').then(info=>{
    $('native-mode-controls').hidden=false;
    modeSelect.value=info.preference||info.mode;
-   connectionPreference=pendingConnection()||modeSelect.value;v3.setConnectionDisplay(connectionPreference);
+   connectionPreference=pendingConnection()||uiPrefs.connectionChoice||modeSelect.value;modeSelect.value=connectionPreference;v3.setConnectionDisplay(connectionPreference);
    $('native-mode-reason').textContent=info.reason;
    const select=$('native-adapter');select.replaceChildren();
    for(const adapter of info.adapters){const option=el('option',adapter.name+' · '+adapter.address);option.value=adapter.address;select.append(option)}
@@ -1743,7 +1794,7 @@ if(isNative){
    try{
     await pairPrefsPending;await saveDeviceName();
     await nativeCall('mode-set',{mode:modeSelect.value,address:modeSelect.value==='host'?$('native-adapter').value:modeSelect.value==='join'?$('native-address').value.trim():null});
-    await nativeCall('workspace-preferences-set',{lanFirst:modeSelect.value!=='online'});savePendingConnection(null);
+    await nativeCall('workspace-preferences-set',{connectionChoice:modeSelect.value});savePendingConnection(null);
     const code=$('code').value.trim();
     location.replace('/'+(validId(code)?'#join='+code:''));
    }catch(e){$('native-mode-reason').textContent=e.message;button.disabled=false;$('create').disabled=false;$('join').disabled=false}

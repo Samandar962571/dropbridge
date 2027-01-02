@@ -38,12 +38,12 @@ class Tests(unittest.TestCase):
     def test_workspace_preferences_persist_and_validate(self):
         with tempfile.TemporaryDirectory() as path:
             p=Preferences(path)
-            self.assertEqual(p.workspace_preferences(),{"mode":"normal","autoFiles":True,"autoSend":False,"autoTransfers":True,"lanFirst":True})
-            p.set_workspace_preferences({"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True})
+            self.assertEqual(p.workspace_preferences(),{"mode":"normal","autoFiles":True,"autoSend":False,"autoTransfers":True,"lanFirst":True,"connectionChoice":"auto"})
+            p.set_workspace_preferences({"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True,"connectionChoice":"auto"})
             p.set_theme("dark")
             p.set_pair_preferences({"autoApprove":False})
             p=Preferences(path)
-            self.assertEqual(p.workspace_preferences(),{"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True})
+            self.assertEqual(p.workspace_preferences(),{"mode":"clipboard","autoFiles":False,"autoSend":True,"autoTransfers":True,"lanFirst":True,"connectionChoice":"auto"})
             self.assertEqual(p.theme,"dark")
             self.assertFalse(p.pair_preferences()["autoApprove"])
             for value in ({"mode":"other"},{"autoFiles":"true"},{"autoSend":1},{"autoSend":"true"},{}):

@@ -7,6 +7,7 @@ from cryptography.exceptions import InvalidSignature
 from collections import deque
 from pathlib import Path
 from aiohttp import web, WSMsgType
+from server_state import ServerState, client_address
 
 ROOT = Path(__file__).parent / "web"
 APP_VERSION = json.loads((Path(__file__).parent / "package.json").read_text(encoding="utf-8"))["version"]
@@ -29,10 +30,6 @@ MAX_ROOMS = 100
 # runs out. Quotas pace the existing bounded stream; the server never queues a
 # complete file. The shared rate also limits load across rooms.
 MIB = 1024 * 1024
-RELAY_FILE_LIMIT = (1024 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 50) * MIB
-RELAY_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_BYTES_PER_MINUTE", str((32 * 60 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 120) * MIB))))
-RELAY_GLOBAL_BYTES_PER_MINUTE = max(1, int(os.getenv("RELAY_GLOBAL_BYTES_PER_MINUTE", str((64 * 60 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 480) * MIB))))
-RELAY_SENDER_BURST = (4 if os.getenv("DROPBRIDGE_LAN_MODE")=="1" else 2) * MIB
 RELAY_GLOBAL_BURST = 8 * MIB
 
 class BytePacer:
@@ -70,16 +67,18 @@ RAW_P256_RE = re.compile(r"^[A-Za-z0-9_-]{87}$")
 SHORT_GLOBAL_ATTEMPTS = 120
 SHORT_IP_ATTEMPTS = 12
 SHORT_CODE_ATTEMPTS = 12
-SHORT_CODES = {}
-SHORT_ATTEMPTS = deque()
-TRUSTED_ROUTES = {}
-TRUSTED_ATTEMPTS = deque()
 TRUSTED_ROUTE_LIMIT = 100
 TRUSTED_HANDLE_RE = re.compile(r"^[a-f0-9]{64}$")
 TRUSTED_AUTH_ERROR = "Remembered host unavailable or PIN incorrect. Check the current PIN or ask for a new invitation."
 
-ROOMS = {}
-SOCKETS = set()
+SERVER_STATE = web.AppKey("server_state", ServerState)
+# Compatibility for standalone helper callers; applications always get a fresh state.
+DEFAULT_STATE = ServerState(lan_mode=False,stun_url="",relay_bytes_per_minute=120*MIB,
+                             relay_global_bytes_per_minute=480*MIB,trusted_proxy_hops=0,rooms_per_client=5)
+ROOMS, SOCKETS = DEFAULT_STATE.rooms, DEFAULT_STATE.sockets
+SHORT_CODES, SHORT_ATTEMPTS = DEFAULT_STATE.short_codes, DEFAULT_STATE.short_attempts
+TRUSTED_ROUTES, TRUSTED_ATTEMPTS = DEFAULT_STATE.trusted_routes, DEFAULT_STATE.trusted_attempts
+
 
 def clean_name(val):
     return ''.join(ch for ch in str(val or "Device")[:32] if ch.isprintable()).strip() or "Device"
@@ -127,13 +126,15 @@ def guest_welcome(member):
     return {"t":"welcome","id":member["id"],"host":False,**(issue_resume(member) if member.get("resume_ok") else {})}
 
 
-def drop_short_code(room):
+def drop_short_code(room, state=DEFAULT_STATE):
+    SHORT_CODES = state.short_codes
     code = room.pop("short_code", None)
     if code:
         SHORT_CODES.pop(code, None)
 
-def create_short_code(room):
-    drop_short_code(room)
+def create_short_code(room, state=DEFAULT_STATE):
+    SHORT_CODES = state.short_codes
+    drop_short_code(room, state)
     while True:
         code = ''.join(secrets.choice(SHORT_ALPHABET) for _ in range(SHORT_LENGTH))
         pin = f"{secrets.randbelow(10000):04d}"
@@ -148,7 +149,8 @@ def normalized_short_code(code):
     code=code.upper().replace("-","").replace(" ","")
     return code if SHORT_RE.fullmatch(code) else None
 
-def short_attempt(remote, code, now):
+def short_attempt(remote, code, now, state=DEFAULT_STATE):
+    SHORT_ATTEMPTS = state.short_attempts
     while SHORT_ATTEMPTS and SHORT_ATTEMPTS[0][0] < now-60:
         SHORT_ATTEMPTS.popleft()
     # request.remote is the observed transport address; forwarded headers
@@ -166,7 +168,8 @@ def guest_public_key(value):
     # Receiver imports and validates the 65-byte P-256 public point.
     return value if isinstance(value,str) and RAW_P256_RE.fullmatch(value) else None
 
-def resolve_short_code(code, pin, now):
+def resolve_short_code(code, pin, now, state=DEFAULT_STATE):
+    SHORT_CODES, ROOMS = state.short_codes, state.rooms
     if not isinstance(pin,str) or not SHORT_PIN_RE.fullmatch(pin): return None
     code=normalized_short_code(code)
     if code is None: return None
@@ -198,16 +201,19 @@ def verify_trusted_challenge(pub,challenge,signature):
         return True
     except (ValueError,InvalidSignature,TypeError):return False
 
-def trusted_attempt(remote,handle,now):
+def trusted_attempt(remote,handle,now,state=DEFAULT_STATE):
+    TRUSTED_ATTEMPTS = state.trusted_attempts
     while TRUSTED_ATTEMPTS and TRUSTED_ATTEMPTS[0][0]<now-60:TRUSTED_ATTEMPTS.popleft()
     if len(TRUSTED_ATTEMPTS)>=120 or sum(ip==remote for _,ip,_ in TRUSTED_ATTEMPTS)>=12 or sum(h==handle for _,_,h in TRUSTED_ATTEMPTS)>=8:return False
     TRUSTED_ATTEMPTS.append((now,remote,handle));return True
 
-def drop_trusted_routes(room):
+def drop_trusted_routes(room, state=DEFAULT_STATE):
+    TRUSTED_ROUTES = state.trusted_routes
     for handle in room.pop("trusted_handles",set()):
         if TRUSTED_ROUTES.get(handle,{}).get("room")==room["id"]:TRUSTED_ROUTES.pop(handle,None)
 
-def register_trusted_routes(room,payload):
+def register_trusted_routes(room,payload,state=DEFAULT_STATE):
+    TRUSTED_ROUTES = state.trusted_routes
     if not isinstance(payload,dict) or set(payload)!={"pairs"} or not isinstance(payload["pairs"],list) or len(payload["pairs"])>TRUSTED_ROUTE_LIMIT:return
     records={}
     for item in payload["pairs"]:
@@ -218,15 +224,16 @@ def register_trusted_routes(room,payload):
         occupied=TRUSTED_ROUTES.get(handle)
         if occupied and occupied["room"]!=room["id"]:continue
         records[handle]={"room":room["id"],"guest_pub":pub}
-    drop_trusted_routes(room)
+    drop_trusted_routes(room,state)
     room["trusted_handles"]=set(records)
     TRUSTED_ROUTES.update(records)
 
-async def trusted_preflight(ws,data,remote):
+async def trusted_preflight(ws,data,remote,state=DEFAULT_STATE):
+    TRUSTED_ROUTES, ROOMS = state.trusted_routes, state.rooms
     # Rate-limit before ECDSA or lookup. Every syntactically valid attempt
     # gets an indistinguishable challenge irrespective of room/PIN presence.
     handle,pin,guest_pub=data.get("handle"),data.get("pin"),data.get("pub")
-    if not isinstance(handle,str) or not TRUSTED_HANDLE_RE.fullmatch(handle) or not isinstance(pin,str) or not SHORT_PIN_RE.fullmatch(pin) or not trusted_attempt(remote,handle,time.monotonic()):
+    if not isinstance(handle,str) or not TRUSTED_HANDLE_RE.fullmatch(handle) or not isinstance(pin,str) or not SHORT_PIN_RE.fullmatch(pin) or not trusted_attempt(remote,handle,time.monotonic(),state):
         await send(ws,{"t":"error","message":TRUSTED_AUTH_ERROR});return None
     try:verified_point(guest_pub)
     except ValueError:
@@ -249,7 +256,8 @@ async def trusted_preflight(ws,data,remote):
         await send(ws,{"t":"error","message":TRUSTED_AUTH_ERROR});return None
     return room,handle,record["guest_pub"],guest_pub
 
-async def remove(room, member, suspend=False):
+async def remove(room, member, suspend=False, state=DEFAULT_STATE):
+    ROOMS = state.rooms
     # A replaced connection's cleanup must not change the replacement.
     if room["members"].get(member["id"]) is not member: return
     room["members"].pop(member["id"],None)
@@ -257,8 +265,8 @@ async def remove(room, member, suspend=False):
         room["away"][member["id"]] = {"name":member["name"],"resume_hash":member["resume_hash"],
                                          "device_pub":member.get("device_pub"),"expires":time.monotonic()+RESUME_TTL}
     if member["id"] == room["host"]:
-        drop_short_code(room)
-        drop_trusted_routes(room)
+        drop_short_code(room,state)
+        drop_trusted_routes(room,state)
         ROOMS.pop(room["id"], None)
         others = list(room["members"].values())
         room["members"].clear()
@@ -270,16 +278,18 @@ async def remove(room, member, suspend=False):
             await send(room["members"][room["host"]]["ws"], {"t":"pending-gone","id":member["id"]})
         await roster(room)
 
-async def cleanup_member(room,member,suspend=False):
+async def cleanup_member(room,member,suspend=False,state=DEFAULT_STATE):
     # aiohttp may cancel the request task as soon as the transport disappears.
     # Complete the room mutation and roster update independently of that socket.
-    task=asyncio.create_task(remove(room,member,suspend=suspend))
+    task=asyncio.create_task(remove(room,member,suspend=suspend,state=state))
     try: await asyncio.shield(task)
     except asyncio.CancelledError:
         await task
         raise
 
 async def expiry(app):
+    state=app[SERVER_STATE]
+    SHORT_CODES, ROOMS = state.short_codes, state.rooms
     while True:
         await asyncio.sleep(10)
         now = time.monotonic()
@@ -302,9 +312,13 @@ async def context(app):
     yield
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    await asyncio.gather(*(ws.close() for ws in list(SOCKETS)), return_exceptions=True)
+    await asyncio.gather(*(ws.close() for ws in list(app[SERVER_STATE].sockets)), return_exceptions=True)
 
 async def websocket(request):
+    state=request.app[SERVER_STATE]
+    ROOMS, SOCKETS = state.rooms, state.sockets
+    SHORT_CODES = state.short_codes
+    remote = client_address(request,state)
     # Browser-only same origin. HTTPS reverse proxy may rewrite scheme.
     origin=request.headers.get("Origin","")
     broker = request.app.get(LAN_BROKER)
@@ -318,7 +332,7 @@ async def websocket(request):
     room=member=None
     suspend_ok=True
     recent=deque(); recent_binary=deque()
-    relay_pacer=BytePacer(RELAY_BYTES_PER_MINUTE, RELAY_SENDER_BURST)
+    relay_pacer=BytePacer(state.relay_bytes_per_minute, state.relay_sender_burst)
     shared_pacer=request.app[RELAY_PACER]
     try:
         first=await asyncio.wait_for(ws.receive(), timeout=12)
@@ -327,7 +341,9 @@ async def websocket(request):
         except ValueError: return ws
         if not isinstance(data,dict): return ws
         kind=data.get("t"); rid=data.get("room")
-        if data.get("v") != 4:
+        if not isinstance(kind,str):
+            await send(ws,{"t":"error","message":"Invalid room"});return ws
+        if type(data.get("v")) is not int or data.get("v") != 4:
             await send(ws,{"t":"error","message":"New DropBridge version available. Refresh this page."});return ws
         trusted=kind=="join-trusted"
         nearby=kind=="join-nearby"
@@ -336,7 +352,7 @@ async def websocket(request):
         quick_room=None
         trusted_handle=trusted_device_pub=None
         if trusted:
-            result=await trusted_preflight(ws,data,request.remote or "unknown")
+            result=await trusted_preflight(ws,data,remote,state)
             if result is None:return ws
             quick_room,trusted_handle,trusted_device_pub,guest_pub=result
             rid=quick_room["id"]
@@ -351,10 +367,10 @@ async def websocket(request):
             rid=quick_room["id"]
         elif short:
             now=time.monotonic()
-            if not short_attempt(request.remote or "unknown",data.get("code"),now):
+            if not short_attempt(remote,data.get("code"),now,state):
                 await send(ws,{"t":"error","message":"Too many quick joins. Wait a minute or use an invite link."});return ws
             guest_pub=guest_public_key(data.get("pub"))
-            quick_room=resolve_short_code(data.get("code"),data.get("pin"),now)
+            quick_room=resolve_short_code(data.get("code"),data.get("pin"),now,state)
             if guest_pub is None or quick_room is None:
                 await send(ws,{"t":"error","message":"Quick room code or PIN invalid or expired. Ask the host for new details."});return ws
             rid=quick_room["id"]
@@ -394,9 +410,9 @@ async def websocket(request):
             await send(ws,welcome)
             await roster(room)
         elif kind=="create":
-            if (broker is not None and (request.remote!=broker.address or ROOMS)) or rid in ROOMS or len(ROOMS)>=MAX_ROOMS:
+            if (broker is not None and (request.remote!=broker.address or ROOMS)) or rid in ROOMS or len(ROOMS)>=MAX_ROOMS or sum(r.get("owner_address")==remote for r in ROOMS.values())>=state.rooms_per_client:
                 await send(ws,{"t":"error","message":"Unable to create room. Try again."});return ws
-            room={"id":rid,"host":pid,"created":time.monotonic(),"members":{pid:member},"away":{}}
+            room={"id":rid,"host":pid,"created":time.monotonic(),"owner_address":remote,"members":{pid:member},"away":{}}
             ROOMS[rid]=room
             await send(ws,{"t":"welcome","id":pid,"host":True})
             await roster(room)
@@ -413,7 +429,7 @@ async def websocket(request):
             if short:
                 # Only first-time short-code invitations are single-use. The
                 # dedicated trusted PIN is valid throughout this host room.
-                if not trusted and not nearby: drop_short_code(room)
+                if not trusted and not nearby: drop_short_code(room,state)
                 await send(ws,{"t":"pending","id":pid,"room":rid,"hostId":room["host"],"short":True,**({"trusted":True} if trusted else {}),**({"nearby":True} if nearby else {})})
                 await send(room["members"][room["host"]]["ws"],{"t":"request","id":pid,"name":member["name"],"short":True,"pub":guest_pub,**({"devicePub":member["device_pub"]} if member["device_pub"] else {}),**({"trusted":True,"handle":trusted_handle} if trusted else {}),**({"nearby":True} if nearby else {})})
             else:
@@ -447,8 +463,9 @@ async def websocket(request):
             except ValueError: break
             if not isinstance(d,dict): break
             t=d.get("t")
+            if not isinstance(t,str): break
             if t=="leave":
-                await cleanup_member(room,member)
+                await cleanup_member(room,member,state=state)
                 break
             if t=="ping" and member["approved"]:
                 await send(ws,{"t":"pong"});continue
@@ -477,7 +494,7 @@ async def websocket(request):
                 continue
             if not member["approved"]: continue
             if t=="trusted-register" and pid==room["host"]:
-                register_trusted_routes(room,d.get("payload"))
+                register_trusted_routes(room,d.get("payload"),state)
                 if "trusted_pin" not in room:room["trusted_pin"]=f"{secrets.randbelow(10000):04d}"
                 await send(ws,{"t":"trusted-pin","pin":room["trusted_pin"]})
                 continue
@@ -493,12 +510,12 @@ async def websocket(request):
                     ttl=max(1,int(SHORT_CODES[code][1]-now))
                 else:
                     member["short_created_at"]=now
-                    code=create_short_code(room)
+                    code=create_short_code(room,state)
                     ttl=SHORT_TTL
                 await send(ws,{"t":"short-code","code":code[0],"pin":code[1],"expiresIn":ttl});continue
             if t=="short-key" and pid==room["host"] and dest and dest.get("short") and not dest["approved"] and target!=pid:
                 payload=d.get("payload")
-                if isinstance(payload,dict) and len(json.dumps(payload))<=20000:
+                if isinstance(payload,dict) and len(msg.data.encode("utf-8"))<=24000:
                     await send(dest["ws"],{"t":"short-key","from":pid,"payload":payload})
                 continue
             if t=="kick" and pid==room["host"] and isinstance(target,str) and target in room["away"]:
@@ -512,7 +529,7 @@ async def websocket(request):
                     await roster(room)
                 elif t in ("deny","kick"):
                     await send(dest["ws"],{"t":"ended"})
-                    await remove(room,dest)
+                    await remove(room,dest,state=state)
                     await dest["ws"].close()
                 continue
             if t not in ("key","signal","relay") or not dest or not dest["approved"] or target==pid: continue
@@ -521,14 +538,14 @@ async def websocket(request):
                 if not isinstance(payload,str) or len(payload)>90000: continue
                 await relay_pacer.pace(shared_pacer, len(msg.data.encode("utf-8")))
                 if room["members"].get(pid) is not member or room["members"].get(target) is not dest: continue
-            elif not isinstance(payload,dict) or len(json.dumps(payload))>20000: continue
+            elif not isinstance(payload,dict) or len(msg.data.encode("utf-8"))>24000: continue
             await send(dest["ws"],{"t":t,"from":pid,"payload":payload})
     except (asyncio.TimeoutError, ConnectionError, RuntimeError):
         pass
     finally:
         SOCKETS.discard(ws)
         if room and member:
-            await cleanup_member(room,member,suspend=suspend_ok)
+            await cleanup_member(room,member,suspend=suspend_ok,state=state)
         await ws.close()
     return ws
 
@@ -550,12 +567,17 @@ async def index(request): return web.FileResponse(ROOT/"index.html")
 async def guide(request): return web.FileResponse(ROOT/"guide.html")
 async def robots(request): return web.FileResponse(ROOT/"robots.txt", headers={"Content-Type":"text/plain; charset=utf-8"})
 async def sitemap(request): return web.FileResponse(ROOT/"sitemap.xml", headers={"Content-Type":"application/xml; charset=utf-8"})
-async def health(request): return web.json_response({"ok":True,"version":APP_VERSION,"rooms":len(ROOMS)})
-async def config(request): return web.json_response({"stun":os.getenv("STUN_URL","stun:stun.l.google.com:19302"),"relayFileLimit":RELAY_FILE_LIMIT,"lanMode":os.getenv("DROPBRIDGE_LAN_MODE")=="1"})
-def make_app(*,nearby_broker=None):
+async def health(request): return web.json_response({"ok":True,"version":APP_VERSION,"rooms":len(request.app[SERVER_STATE].rooms)})
+async def config(request):
+    state=request.app[SERVER_STATE]
+    return web.json_response({"stun":state.stun_url,"relayFileLimit":state.relay_file_limit,"lanMode":state.lan_mode})
+def make_app(*,nearby_broker=None,state=None,**settings):
+    if state is not None and settings: raise ValueError("Specify state or configuration, not both")
+    state = state if state is not None else ServerState(**settings)
     app=web.Application(middlewares=[security],client_max_size=MAX_MESSAGE)
+    app[SERVER_STATE] = state
     if nearby_broker is not None:app[LAN_BROKER]=nearby_broker
-    app[RELAY_PACER] = BytePacer(RELAY_GLOBAL_BYTES_PER_MINUTE, RELAY_GLOBAL_BURST)
+    app[RELAY_PACER] = BytePacer(state.relay_global_bytes_per_minute, RELAY_GLOBAL_BURST)
     app.cleanup_ctx.append(context)
     app.router.add_get("/",index);app.router.add_get("/health",health)
     app.router.add_get("/guide",guide)

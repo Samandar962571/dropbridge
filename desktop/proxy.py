@@ -60,6 +60,7 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
             auto_files="true" if workspace["autoFiles"] else "false"
             auto_send="true" if workspace["autoSend"] else "false"
             auto_transfers="true" if workspace["autoTransfers"] else "false"
+            metas+=f'<meta name="dropbridge-native-connection-choice" content="{workspace["connectionChoice"]}">'
             metas+=f'<meta name="dropbridge-native-lan-first" content="{str(workspace["lanFirst"]).lower()}">'
             metas+=f'<meta name="dropbridge-native-auto-transfers" content="{auto_transfers}">' 
             metas+=f'<meta name="dropbridge-native-workspace-mode" content="{workspace["mode"]}"><meta name="dropbridge-native-auto-files" content="{auto_files}"><meta name="dropbridge-native-auto-send" content="{auto_send}">'
@@ -104,7 +105,10 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
                     save_id=await asyncio.to_thread(saves.begin,data.get("name"),data.get("size"))
                     return web.json_response({"token":save_id})
                 if action in ("save-location-end","save-location-abort"):
-                    saves.end(data.get("token"),action=="save-location-end")
+                    try:
+                        await asyncio.to_thread(saves.end,data.get("token"),action=="save-location-end")
+                    except (ValueError,OSError):
+                        return web.json_response({"error":"Save could not be completed."},status=409)
                     return web.json_response({"ok":True})
             if action=="workspace-preferences":
                 if preferences is None:raise ValueError("Workspace preferences unavailable")
@@ -300,7 +304,9 @@ def create_app(clipboard,*,identity=None,upstream=PROJECT_URL,root=ROOT,mode_con
         if saves is None or not hmac.compare_digest(request.headers.get("X-DropBridge-Native",""),token):
             raise web.HTTPForbidden()
         if request.content_length is None or request.content_length>MAX_CHUNK:raise web.HTTPRequestEntityTooLarge(max_size=MAX_CHUNK,actual_size=request.content_length or 0)
-        try:saves.write(request.match_info["id"],await request.read())
+        try:
+            payload=await request.read()
+            await asyncio.to_thread(saves.write,request.match_info["id"],payload)
         except (ValueError,OSError):raise web.HTTPBadRequest(text="Save failed")
         return web.json_response({"ok":True})
     app.router.add_post("/native/save-chunk/{id}",save_chunk)

@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import serialization
 import base64
 from desktop.nearby import NearbyBroker, PORT, TICKET, wire, parse, permitted
-from server import make_app, ROOMS
+from server import make_app, ServerState
 
 ROOM = "b"*64
 NONCE = "x"*22
@@ -82,11 +82,12 @@ class BrokerTests(unittest.TestCase):
 
 class WireTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        state=ServerState()
         with patch("desktop.nearby.network_for",return_value=ipaddress.IPv4Network("127.0.0.0/8")):
-            self.broker=NearbyBroker("127.0.0.1",ROOMS.get)
+            self.broker=NearbyBroker("127.0.0.1",state.rooms.get)
         # Test-only simulated local private network using two loopback sources.
         self.broker.allowed=lambda ip:ip in ("127.0.0.1","127.0.0.2")
-        self.server=TestServer(make_app(nearby_broker=self.broker))
+        self.server=TestServer(make_app(nearby_broker=self.broker,state=state))
         self.host_client=TestClient(self.server)
         await self.host_client.start_server()
         self.origin=str(self.host_client.make_url("/")).rstrip("/")

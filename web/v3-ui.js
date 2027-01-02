@@ -1,6 +1,6 @@
 // Shared web / Windows UI. Browser directory handles stay in IndexedDB, never
 // send paths to the server. Native destinations are selected by the OS dialog.
-export function initV3({isNative,nativeCall,notice,getLan,setLan,setConnection,getConnection}) {
+export function initV3({isNative,nativeSave,nativeCall,notice,getLan,setLan,setConnection,getConnection}) {
  const $=id=>document.getElementById(id);
  const show=d=>{if(!d.open)d.showModal()};
  const close=d=>{if(d.open)d.close()};
@@ -62,22 +62,40 @@ export function initV3({isNative,nativeCall,notice,getLan,setLan,setConnection,g
   };
  }
  async function writer(name,size){
-  if(isNative)return nativeWriter(name,size);
-  if(mode==='custom'&&directory){
+  if(isNative&&nativeSave)return nativeWriter(name,size);
+  if(!isNative&&mode==='custom'&&directory){
    if(await directory.requestPermission({mode:'readwrite'})!=='granted')throw Error('Folder permission was denied');
-   const safe=safeName(name),dot=safe.lastIndexOf('.'),stem=dot>0?safe.slice(0,dot):safe,ext=dot>0?safe.slice(dot):'';
-   let candidate=safe;
-   for(let i=0;i<1000;i++){
-    try{await directory.getFileHandle(candidate);candidate=stem+' ('+(i+1)+')'+ext}
-    catch(e){if(e.name!=='NotFoundError')throw e;
-     const handle=await directory.getFileHandle(candidate,{create:true});return await handle.createWritable()}
-   }
-   throw Error('Too many files with the same name');
+   // Serialize same-origin folder writers across tabs. The lock is held until
+   // close/abort, not just until the filename lookup. Other applications are
+   // outside Web Locks; the File System Access API has no atomic create-new.
+   if(!navigator.locks)throw Error('Safe folder coordination is unavailable in this browser');
+   let resolve,reject;
+   const ready=new Promise((a,b)=>{resolve=a;reject=b});
+   navigator.locks.request('dropbridge-custom-folder-writer-v1',{mode:'exclusive'},async()=>{
+    const safe=safeName(name),dot=safe.lastIndexOf('.'),stem=dot>0?safe.slice(0,dot):safe,ext=dot>0?safe.slice(dot):'';
+    let candidate=safe,exists=true;
+    for(let i=0;i<1000;i++){
+     try{await directory.getFileHandle(candidate);candidate=stem+' ('+(i+1)+')'+ext}
+     catch(e){if(e.name!=='NotFoundError')throw e;exists=false;break}
+    }
+    if(exists)throw Error('Too many files with the same name');
+    const handle=await directory.getFileHandle(candidate,{create:true});
+    const stream=await handle.createWritable({mode:'exclusive'});
+    let release;const finished=new Promise(r=>{release=r});
+    resolve({
+     write:data=>stream.write(data),
+     async close(){try{return await stream.close()}finally{release()}},
+     async abort(){try{return await stream.abort()}finally{release()}}
+    });
+    await finished;
+   }).catch(reject);
+   return await ready;
   }
   if(typeof window.showSaveFilePicker!=='function'||!isSecureContext)throw Error('File picker unavailable');
   const handle=await window.showSaveFilePicker({suggestedName:safeName(name)});return await handle.createWritable();
  }
  async function saveBlob(blob,name){
+  if(isNative&&!nativeSave)return false; // Use the browser's normal download fallback.
   if(!isNative&&mode!=='custom'&&(typeof window.showSaveFilePicker!=='function'||!isSecureContext))return false;
   let out;
   try{

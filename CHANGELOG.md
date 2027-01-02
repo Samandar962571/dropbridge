@@ -8,6 +8,13 @@ Historical release notes. See [GitHub Releases](https://github.com/Samandar96257
 
 **V2.2.3** introduces the six persistent Toss, Dark, Indigo, Mint, Sunset and Mono themes on all three platforms, a centered Android Scan QR shortcut, and **Download all** in Transfers. Windows Explorer Send To now expands the QR automatically when a host needs a recipient, offers to the verified intended device without an extra Send click, and packages explicitly selected folders into bounded local ZIP snapshots. Completed received files can be exported as one ZIP, including chat attachments. Existing individual downloads remain available. Browsers/Windows package only downloads still available in the current room; files already saved directly to disk are excluded. Android can also export its persistent Received files inbox. Archives are formed locally, use bounded buffers, disambiguate duplicate names and never upload file data to the server.
 
+## V3.0.2 (unreleased)
+
+- Stage Windows custom-folder saves before publishing complete files; reject unknown save tokens.
+- Isolate signaling state and configuration per server, bound incoming queues and persist Windows connection preferences.
+- Improve Android export error handling and restrict room requests to the approved origin.
+- Require an explicit release workflow dispatch with the approved main commit SHA.
+
 ## V3.0.1
 
 Connection mode is selectable from the top bar. The LAN shortcut toggles between LAN-first and Auto without interrupting an active room. Remembered devices start collapsed, and the Connected devices heading opens local history. Settings and the guide use the app theme. Received files remain available in Transfers.
